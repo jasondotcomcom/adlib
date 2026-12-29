@@ -280,3 +280,28 @@ console.log('ok');
   S.loadVibe('phonk'); S.song.tone = 'full'; assert.equal(S.leadVoice(), 'cowbell'); S.song.tone = 'classic'; assert.equal(S.leadVoice(), 'bell', 'Classic keeps its lead');
   S.song.tone = 'full'; console.log('ok signatures');
 }
+
+// fills: every fourth bar, seeded, an overlay, and out of the way of drums someone kept
+{
+  const S = await import('../public/js/song.js');
+  for (const v of S.VIBES) {
+    const seen = new Set();
+    for (let k = 1; k <= 12; k++) {
+      S.pickVibe(v.id, () => k / 13); const pat = JSON.stringify(S.song.pat);
+      const plan = kept => Array.from({ length: 96 }, (_, n) => S.fillAt(n, kept)), a = plan(false);
+      assert.equal(JSON.stringify(plan(false)), JSON.stringify(a), v.id + ': the same fills again'); seen.add(JSON.stringify(a.map(f => f && f.name)));
+      const link = S.encodeSong(); S.loadVibe('lofi'); S.decodeSong(link); assert.equal(JSON.stringify(plan(false)), JSON.stringify(a), v.id + ': and from its link');
+      assert.equal(JSON.stringify(S.song.pat), pat, v.id + ': the pattern is untouched');
+      a.forEach((f, n) => {
+        assert.equal(!!f, n % 4 === 3, 'every fourth bar, and only then'); if (!f) return;
+        assert.equal(f.size, n % 8 === 7 ? 'big' : 'small'); assert.equal(!!f.turn, n % 24 === 15 || n % 24 === 23, 'full fills where the cycle turns');
+        for (const [x, , vel] of f.hits) { assert.ok(x >= (f.size === 'small' ? 11.8 : 7.8) && x < 16, `${f.name} stays at the end of the bar`); assert.ok(vel > 0 && vel <= 1); }
+      });
+      const big = a.filter(f => f && f.size === 'big'), small = a.filter(f => f && f.size === 'small');
+      for (const list of [big, small]) for (let i = 1; i < list.length; i++) assert.notEqual(list[i].name, list[i - 1].name, v.id + ': neighbours differ');
+      plan(true).forEach((f, n) => assert.deepEqual(f, n % 8 === 7 ? a[n] : null, 'kept drums: only the ones every eight'));
+    }
+    assert.ok(seen.size > 3, v.id + ' fills vary by seed: ' + seen.size);
+  }
+  assert.equal(S.fillAt(-1), null); console.log('ok fills');
+}

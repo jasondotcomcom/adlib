@@ -249,6 +249,54 @@ export function slapAt(bar, s) {
 export const RIDE = { 0: 0.8, 4: 1, 7: 0.55, 8: 0.8, 12: 1, 15: 0.55 };   // ding, ding-a, ding, ding-a: the swung 16th falls just before the beat
 export const stabKind = () => (hash(song.seed, 68, 1) < 0.5 ? 'strings' : 'horn');
 
+// ---------- fills ----------
+// Something small every fourth bar and something bigger every eighth, laid over the pattern and
+// never written into it. A hit is [step, row, how loud, semitones]; steps can fall in between.
+// Rows are the drum rows, plus three of the signature drums by name.
+const run = (from, to, per, row, v0, v1, fall = 0) => { const out = [], n = (to - from) * per; for (let i = 0; i < n; i++) out.push([from + i / per, row, v0 + ((v1 - v0) * i) / Math.max(1, n - 1), fall * i]); return out; };
+const flam = (s, row, v, semis = 0) => [[s - 0.18, row, v * 0.45, semis], [s, row, v, semis]];
+const FILLS = {
+  // small: the last two to four 16ths
+  hats: run(14, 16, 2, 3, 0.35, 0.7), hatTrip: run(14, 16, 3, 3, 0.3, 0.7), hatFall: run(13, 16, 2, 3, 0.65, 0.35, -1),
+  snTrip: [[14, 1, 0.4, 0], [14.67, 1, 0.55, 0], [15.33, 1, 0.7, 0]], snStut: [[13, 1, 0.3, 0], [14, 1, 0.45, 0], [15, 1, 0.65, 0]],
+  kickStut: [[14, 0, 0.75, 0], [15, 0, 0.6, 0]], kickRoll: [[14, 0, 0.5, 0], [14.5, 0, 0.45, 0], [15, 0, 0.5, 0], [15.5, 0, 0.6, 0]],
+  open: [[14, 4, 0.75, 0]], tom: [...flam(14, 1, 0.6, -7), [15, 1, 0.5, -10]], flam: flam(15, 1, 0.65),
+  rims: [[13, 5, 0.6, 0], [14, 5, 0.8, 0], [15, 5, 0.6, 0]], shake: run(14, 16, 2, 'shaker', 0.5, 1), logs: [[13, 'log', 0.7, 7], [14, 'log', 0.8, 5], [15, 'log', 0.9, 0]],
+  rideSn: [[13, 'ride', 0.6, 0], [14, 'ride', 0.9, 0], [14, 1, 0.3, 0], [15, 1, 0.5, 0]],
+  // bigger: up to the whole second half of the bar
+  snRoll: [...run(8, 12, 0.5, 1, 0.3, 0.4), ...run(12, 14, 1, 1, 0.45, 0.55), ...run(14, 16, 2, 1, 0.55, 0.85)],
+  snTrips: run(12, 16, 1.5, 1, 0.35, 0.85), hatStorm: [...run(10, 12, 2, 3, 0.35, 0.5), ...run(12, 16, 3, 3, 0.4, 0.75, -0.5), [12, 1, 0.6, 0], [15, 1, 0.7, 0]],
+  stutter: [[10, 0, 0.7, 0], [11, 0, 0.55, 0], [13, 1, 0.45, 0], [14, 0, 0.7, 0], [14.5, 0, 0.55, 0], [15, 1, 0.8, 0]],
+  toms: [[8, 1, 0.55, -3], [9, 1, 0.45, -3], [10, 1, 0.55, -6], [11, 1, 0.5, -6], [12, 1, 0.65, -9], [13, 1, 0.55, -9], [14, 0, 0.8, 0], ...flam(15, 1, 0.8)],
+  kicks: [...run(8, 12, 0.5, 0, 0.5, 0.5), ...run(12, 14, 1, 0, 0.5, 0.5), ...run(14, 16, 2, 0, 0.42, 0.6)], kickTrips: [...run(8, 16, 0.75, 0, 0.45, 0.62), [15, 2, 0.6, 0]],
+  rideRoll: [[10, 'ride', 0.7, 0], [12, 'ride', 0.8, 0], [12.67, 1, 0.35, 0], [13.33, 1, 0.45, 0], [14, 'ride', 1, 0], [14.67, 1, 0.6, 0], [15.33, 1, 0.75, 0]],
+  logRun: [[8, 'log', 0.8, 12], [9.33, 'log', 0.8, 7], [10.67, 'log', 0.8, 5], [12, 'log', 0.9, 7], [13, 'log', 0.8, 5], [14, 'log', 0.9, 0], ...run(12, 16, 2, 'shaker', 0.4, 1), [15, 5, 0.8, 0]],
+  clave: [[8, 5, 0.7, 0], [11, 5, 0.8, 0], [13, 5, 0.7, 0], [14, 1, 0.5, 0], [15, 1, 0.75, 0], ...run(14, 16, 2, 'shaker', 0.5, 1)],
+};
+// what each style reaches for: small ones, full fills, and the breathers in between
+const VOCAB = {
+  lofi: [['kickStut', 'open', 'flam', 'tom'], ['stutter', 'toms'], ['drop', 'swell']], soul: [['tom', 'open', 'snStut', 'flam'], ['toms', 'snRoll'], ['swell', 'drop']],
+  boombap: [['kickStut', 'snStut', 'flam', 'open'], ['stutter', 'toms', 'snRoll'], ['drop', 'swell']], gfunk: [['open', 'tom', 'rims'], ['toms', 'snRoll'], ['swell', 'drop']],
+  afro: [['shake', 'logs', 'rims'], ['logRun', 'clave'], ['drop', 'swell']], trap: [['hats', 'hatTrip', 'snTrip', 'hatFall'], ['hatStorm', 'snRoll', 'snTrips'], ['drop', 'swell']],
+  drill: [['hatTrip', 'snTrip', 'hatFall'], ['snTrips', 'hatStorm'], ['swell', 'drop']], jersey: [['kickRoll', 'kickStut', 'open'], ['kicks', 'kickTrips'], ['drop', 'swell']],
+  hyphy: [['rims', 'kickRoll', 'snStut'], ['stutter', 'snRoll', 'kicks'], ['drop', 'swell']], jazzrap: [['rideSn', 'snTrip', 'flam'], ['rideRoll', 'toms'], ['swell', 'drop']],
+  phonk: [['hats', 'rims', 'snTrip'], ['snRoll', 'hatStorm', 'kicks'], ['drop', 'swell']],
+};
+// The cycle: sixteen bars, then eight. The full fills sit where it turns.
+export const VERSE = 16, HOOK = 8;
+// The fill in bar n, counted from the top of the cycle, or null. The bar before a turn gets a full
+// fill, the eighth bar gets a drop-out or a swell, the fourth and twelfth get a small one. Each
+// list is walked in order from a seeded start, so neighbours are never the same. Someone who has
+// kept their own drums gets only the ones every eight bars.
+export function fillAt(n, keptDrums = false) {
+  if (n < 0 || n % 4 !== 3) return null;
+  const [small, big, air] = VOCAB[song.vibe] || VOCAB.boombap, c = n % (VERSE + HOOK), lap = Math.floor(n / (VERSE + HOOK));
+  const pick = (list, salt, k) => list[(Math.floor(hash(song.seed, salt, 7) * list.length) + k) % list.length];
+  if (n % 8 === 3) { if (keptDrums) return null; const name = pick(small, 81, (n - 3) / 8); return { size: 'small', name, hits: FILLS[name] }; }
+  if (c === VERSE - 1 || c === VERSE + HOOK - 1) { const name = pick(big, 82, lap * 2 + (c === VERSE - 1 ? 0 : 1)); return { size: 'big', name, hits: FILLS[name], turn: true }; }
+  const name = pick(air, 83, lap); return { size: 'big', name, hits: name === 'drop' ? [[15, 1, 0.5, 0]] : [], drop: name === 'drop', swell: name === 'swell' };
+}
+
 // The note a third above, in the key: two scale steps up from the nearest scale tone.
 export function harmonyAbove(midi) {
   const v = vibe(), sc = SCALES[v.scale], root = v.key + song.key;

@@ -1,6 +1,6 @@
 // engine.js — the sound. One AudioContext, a real mix bus, a sample-accurate
 // clock, and instruments that read the song in song.js.
-import { song, vibe, chordFor, melody, hash, bassStep, harmonyAbove, COMPS, chordInstrument, leadVoice, bassMove, hatRollAt, squeakAt, logAt, slapAt, RIDE, stabKind, ROWS, STEPS } from './song.js';
+import { song, vibe, chordFor, melody, hash, bassStep, harmonyAbove, COMPS, chordInstrument, leadVoice, bassMove, hatRollAt, squeakAt, logAt, slapAt, RIDE, stabKind, fillAt, ROWS, STEPS } from './song.js';
 
 let ctx = null;
 const N = {};            // audio nodes by name
@@ -39,6 +39,8 @@ export function restartArc() { arcFrom = Math.floor(Math.max(0, nextStep) / STEP
 export const perf = { on: false, heat: 0, rapping: false, dropUntilStep: -1 };
 // while the decks hold the phrase, the beat's own hook steps aside for them
 export const decksHook = { on: false };
+// while drums someone played are kept in the beat, the small fills stay out of their way
+export const keptDrums = { on: false };
 // the drums' tuning, in semitones: adlib's mouth on the decks turns it on a regular kit
 export const drumTune = { semis: 0 };
 export const tuneRatio = () => Math.pow(2, drumTune.semis / 12);
@@ -364,6 +366,13 @@ function scheduleStep(abs, time) {
   const bare = you && ab >= A.full && (ab - A.full) % A.cycle === A.cycle - 1;   // the breakdown bar
   // the real kit creeps in under your voice once the bass is in, then sits fuller after the drop
   under = !you || bare ? 0 : fullIn ? 0.6 : bassIn && ab > 0 ? 0.28 : 0;
+  // Fills (Full only), counted from the first four-bar line after the build is done. They work
+  // around what was already there: nothing on the breakdown bar, under the chopped turn or in the punchline space.
+  const n = song.tone === 'full' ? bar - (you ? Math.ceil((arcFrom + A.full) / 4) * 4 : 0) : -1;
+  const chopping = you && s >= 12 && keysIn && A.chop && b4 === A.chop - 1 && !bare;
+  const fl = bare ? null : fillAt(n, keptDrums.on), out = !!(fl && fl.drop && s >= 8);
+  const last = s === 0 && n > 0 ? fillAt(n - 1, keptDrums.on) : null;                       // did the bar before lead into this one?
+  if (fl && fl.size === 'small' && you && keysIn && A.chop === 4) fl.hits = [];              // the chop is this bar's fill
   if (you) {
     // Your phrase is the hook. Whole at the top and alone in the breakdown. In between it
     // comes back on the one every four bars: whole when the keys arrive and on the first
@@ -381,7 +390,7 @@ function scheduleStep(abs, time) {
     }
     if (s === 0 && ab >= A.full && (ab - A.full) % A.cycle === 0) { crash(t, 0.55); if (kit.deep) sample('deep', t, 0.75, 1, N.drums); }   // the drop
     if (s === 8 && (A.rise.includes(ab) || (bare && A.rise.length))) own.riser(time + 8 * sd, 8 * sd);   // backwards into the change
-    if (s >= 12 && keysIn && A.chop && b4 === A.chop - 1 && !bare) own.chop(t, s - 12, sd);          // chopped into the turn
+    if (chopping) own.chop(t, s - 12, sd);          // chopped into the turn
     // a snare run into the drop, so the wait builds instead of just sitting there
     if (ab === A.full - 1 && s >= 8 && (s >= 12 || s % 2 === 0)) drum(1, t, 0.35 + (s - 8) * 0.06);
     // in Full, a soft bed under the phrase before the chords come in, so the top isn't empty
@@ -389,18 +398,18 @@ function scheduleStep(abs, time) {
   }
 
   // The style's own sound comes in with the build: never in a voice beat's first bar, never in the breakdown
-  const sig = song.tone === 'full' && !bare && !dropping && (!you || (ab > 0 && leadIn));
+  const sig = song.tone === 'full' && !bare && !dropping && !out && (!you || (ab > 0 && leadIn));
 
   // ---- drums
-  const hr = sig ? hatRollAt(bar) : null;
+  let hr = sig ? hatRollAt(bar) : null; if (hr && fl && hr.to > 8) hr = null;       // one roll at a time
   if (hr) for (const [x, vel, semis] of hr.hits) if (Math.floor(x) === s) tuned(3, t + (x - s) * spanOf(s), vel, semis);
   for (let r = 0; r < 6; r++) {
     let hit = song.pat[r][s];
-    if (r === 1 && fill && s === 15 && !hit && song.pat[1].some(Boolean) && hash(bar, 15, song.seed) < 0.45) hit = 0.55;   // ghost snare into the turn
+    if (r === 1 && fill && s === 15 && !hit && !(fl && fl.hits.length) && song.pat[1].some(Boolean) && hash(bar, 15, song.seed) < 0.45) hit = 0.55;   // ghost snare into the turn
     if (r === 3 && !hit && heat > 75 && song.pat[3].some(Boolean) && s % 2) hit = 0.3;                                        // hats fill in when it is hot
     if (r === 4 && !hit && heat > 60 && fill && s === 14) hit = 0.8;
     if (!hit) continue;
-    if (dropping && r !== 4) continue;
+    if ((dropping && r !== 4) || out) continue;
     if (r === 3 && hr && s >= hr.from && s < hr.to) continue;                       // the roll has these
     let vel = hit === 1 ? 1 : hit;
     let when = t;
@@ -411,7 +420,7 @@ function scheduleStep(abs, time) {
     if (r === 5) { vel *= 0.75; when += (Math.random() - 0.5) * 0.006; }
     drum(r, when, vel);
     // hat rolls
-    if (r === 3 && v.rolls && song.pat[3][s]) {
+    if (r === 3 && v.rolls && song.pat[3][s] && !(fl && fl.hits.length && s >= 12)) {
       const roll = hash(bar % 4, s, song.seed + 5), chance = 0.1 + heat / 220;
       if (roll < chance) {
         const n = roll < chance / 3 ? 3 : 2;
@@ -419,11 +428,18 @@ function scheduleStep(abs, time) {
       }
     }
   }
+  if (fl && !dropping && !chopping) for (const [x, row, vel, semis] of fl.hits) if (Math.floor(x) === s) {
+    if (x === s && typeof row === 'number' && song.pat[row][s] && !out) continue;              // the pattern has this one already
+    fillHit(row, t + (x - s) * spanOf(s), vel, semis, bar);
+  }
+  if (fl && fl.swell && s === 8) swell(time + 8 * sd, 8 * sd);
+  if (last && (last.turn || last.swell) && !landing && !(you && (ab - A.full) % A.cycle === 0)) crash(t, last.turn ? 0.5 : 0.4);
   if (landing) { crash(t, 0.5); if (kit.deep) sample('deep', t, 0.7, 1, N.drums); }
 
   // ---- bass
-  if (song.bass && song.pat[6][s] && !dropping) {
+  if (song.bass && song.pat[6][s] && !dropping && !out) {
     let len = 1; while (len < 8 && !song.pat[6][(s + len) % STEPS]) len++;
+    if (fl && fl.drop) len = Math.min(len, 8 - s);                                   // let go in time for the drop-out
     const ch = chordFor(bar), is808 = v.bass === '808';
     if (you) { if (bassIn && !bare) own.note((is808 ? ch.bass808 + 12 : ch.bassRound) + bassStep(bar, s, false), t, Math.min(len, 4) * sd, 'bass'); }
     else if (song.tone === 'full') fullBass(v.id, (is808 ? ch.bass808 : ch.bassRound) + bassStep(bar, s, is808), t, (is808 ? len : Math.min(len, 3)) * sd, v.glide, bassMove(bar, s));
@@ -488,6 +504,21 @@ function signature(id, bar, s, t, sd, you) {
 }
 const SHAKE = [1, 0.38, 0.62, 0.45];
 const compFor = v => (song.vary ? (COMPS[v.id] || [v.comp])[Math.floor(song.seed / 7) % (COMPS[v.id] || [v.comp]).length] : v.comp);
+// one hit of a fill: a drum row, or one of the signature drums (which light the pad nearest them)
+function fillHit(row, t, vel, semis, bar) {
+  if (typeof row === 'number') return tuned(row, t, vel, semis);
+  if (row === 'log') { emit('hit', 5, t, vel, false); logDrum(t, chordFor(bar).bassRound + 12 + semis, vel); }
+  else { emit('hit', 3, t, vel, false); row === 'ride' ? ride(t, vel) : shaker(t, vel); }
+}
+// a swell into the next bar: noise that grows and opens, cut dead on the line
+let swellBuf = null;
+function swell(tEnd, len) {
+  if (!swellBuf) { const sr = ctx.sampleRate, d = (swellBuf = ctx.createBuffer(1, sr, sr)).getChannelData(0), rnd = lcg(5151); for (let i = 0; i < d.length; i++) d[i] = rnd(); }
+  const src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = gain(0), t = tEnd - len;
+  src.buffer = swellBuf; src.loop = true; bp.type = 'bandpass'; bp.Q.value = 0.7; bp.frequency.setValueAtTime(1200, t); bp.frequency.exponentialRampToValueAtTime(5200, tEnd);
+  g.gain.setValueAtTime(0.0008, t); g.gain.exponentialRampToValueAtTime(0.11, tEnd - 0.012); g.gain.linearRampToValueAtTime(0, tEnd);
+  src.connect(bp).connect(g).connect(N.sig); src.start(t); src.stop(tEnd + 0.01);
+}
 // the bed squeak: a quick narrow chirp, gliding up, then its answer gliding down
 function squeak(t, vel, down) {
   const o = ctx.createOscillator(), bp = ctx.createBiquadFilter(), g = gain(0), a = down ? 1180 : 760, b = down ? 700 : 1240;
@@ -976,7 +1007,7 @@ export function setPerf({ on: isOn, heat, rapping }) {
   N.music.gain.setTargetAtTime(perf.on && perf.rapping ? 0.62 : 0.8, t, 0.2);
 }
 // each new sound on its own, so a test can set it against what was there before
-export const soundParts = { squeak, logDrum, shaker, ride, slap, stab, cowbellNote, crash, chordNote, pad, lead };
+export const soundParts = { squeak, swell, logDrum, shaker, ride, slap, stab, cowbellNote, crash, chordNote, pad, lead };
 export const levelOf = (() => { let buf = null; return () => {
   if (!ctx) return 0; if (!buf) buf = new Uint8Array(N.analyser.fftSize);
   N.analyser.getByteTimeDomainData(buf); let s = 0;

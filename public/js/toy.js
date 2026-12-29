@@ -75,6 +75,7 @@ export function syncToy() {
   }
   if (keptDrums && song.pat !== keptDrums.pat) keptDrums = null;     // the pattern was replaced (roll, new take, clear)
   if (wordsReady() && Math.abs(engine.stepDur() - lastSd) > 1e-4) { lastSd = engine.stepDur(); prerenderPads(); }   // lengths re-fit to the tempo
+  engine.keptDrums.on = !!keptDrums;                                  // fills stay out of drums you kept
   drawBends();
   const kept = side === 'drums' ? !!keptDrums : !!song.pads;
   const any = side === 'drums' ? playedDrums.size : playedWords.size;
