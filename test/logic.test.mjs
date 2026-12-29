@@ -258,3 +258,25 @@ console.log('ok');
   assert.ok(S.decodeSong(oldLink)); assert.deepEqual(S.song.pads, old, 'old hooks open exactly as before');
   console.log('ok word bend');
 }
+
+// the signature sounds: placed by the seed, the same every time, and never written into the pattern
+{
+  const S = await import('../public/js/song.js');
+  const all = () => { const out = []; for (let b = 0; b < 8; b++) { out.push(S.hatRollAt(b), S.squeakAt(b)); for (let s = 0; s < 16; s++) out.push(S.bassMove(b, s), S.logAt(b, s), S.slapAt(b, s)); } return JSON.stringify(out.concat(S.stabKind(), S.leadVoice())); };
+  for (const v of S.VIBES) {
+    const seen = new Set();
+    for (let k = 1; k <= 30; k++) {
+      S.pickVibe(v.id, () => k / 31); S.song.tone = 'full'; const pat = JSON.stringify(S.song.pat), a = all(); assert.equal(all(), a, v.id + ' repeats'); seen.add(a);
+      assert.equal(JSON.stringify(S.song.pat), pat, v.id + ' leaves the pattern alone');
+      const link = S.encodeSong(); S.loadVibe('soul'); assert.ok(S.decodeSong(link)); assert.equal(all(), a, v.id + ': a link plays the same signature');
+      for (let b = 0; b < 8; b++) {
+        const r = S.hatRollAt(b); if (r) { assert.ok(['trap', 'drill'].includes(v.id)); assert.ok(r.hits.every(([x, vel], i) => x >= r.from && x < r.to && r.to <= 16 && vel <= 0.8 && (!i || (x > r.hits[i - 1][0] && vel > r.hits[i - 1][1]))), 'a roll runs forward and gets louder'); }
+        for (let s = 0; s < 16; s++) { const m = S.bassMove(b, s); if (m) assert.ok(S.song.pat[6][s], 'slides only on bass notes'); if (S.logAt(b, s) !== null) assert.ok(!S.song.pat[6][s], 'the log drum answers the bass'); }
+      }
+    }
+    if (['trap', 'drill', 'afro', 'hyphy'].includes(v.id)) assert.ok(seen.size > 5, v.id + ' varies: ' + seen.size);
+  }
+  S.loadVibe('drill'); let ups = 0; for (let s = 0; s < 16; s++) { const m = S.bassMove(1, s); if (m && m.up) ups++; const n = S.bassMove(0, s); assert.ok(!n || !n.up); } assert.equal(ups, 1, 'Drill slides up once, at the end of two bars');
+  S.loadVibe('phonk'); S.song.tone = 'full'; assert.equal(S.leadVoice(), 'cowbell'); S.song.tone = 'classic'; assert.equal(S.leadVoice(), 'bell', 'Classic keeps its lead');
+  S.song.tone = 'full'; console.log('ok signatures');
+}

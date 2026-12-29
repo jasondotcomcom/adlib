@@ -96,11 +96,12 @@ export const CHORD_SETS = {
 export const LEAD_SETS = {
   lofi: ['pluck', 'bell'], soul: ['whistle', 'horn', 'pluck'], boombap: ['pluck', 'horn', 'bell', 'whistle'], gfunk: ['worm', 'whine', 'squiggle'],
   afro: ['pluck', 'bell'], trap: ['bell', 'pluck'], drill: ['bell', 'whistle'], jersey: ['pluck', 'bell'],
-  hyphy: ['pluck', 'whistle'], jazzrap: ['horn', 'pluck'], phonk: ['bell', 'pluck'],
+  hyphy: ['pluck', 'whistle'], jazzrap: ['horn', 'pluck'], phonk: ['cowbell'],
 };
+const FULL_LEAD = { phonk: 'cowbell' };                      // on Full, Phonk's melody is always the cowbell
 const pickFrom = (sets, id, fallback, salt) => { const l = sets[id]; return song.vary && l ? l[Math.floor(song.seed / salt) % l.length] : fallback; };
 export const chordInstrument = () => { const v = vibe(); return song.tone !== 'full' ? 'piano' : pickFrom(CHORD_SETS, v.id, v.chords || 'piano', 11); };
-export const leadVoice = () => { const v = vibe(); return song.tone !== 'full' ? v.lead : pickFrom(LEAD_SETS, v.id, v.lead, 13); };
+export const leadVoice = () => { const v = vibe(); return song.tone !== 'full' ? v.lead : pickFrom(LEAD_SETS, v.id, FULL_LEAD[v.id] || v.lead, 13); };
 
 // Picking a style by hand: its own drums, but a fresh take on the chords, build and melody
 export function pickVibe(id, r = Math.random) { loadVibe(id); song.seed = 1 + Math.floor(r() * 46655); song.vary = true; melodyCache = null; }
@@ -204,6 +205,49 @@ export function bassStep(bar, s, is808) {
   const pool = s % 2 ? pass.concat(strong) : strong;
   return pool[Math.floor(hash(bar % 4, s, song.seed + 29) * pool.length)];
 }
+
+// ---------- signature sounds: where each style's own sound lands ----------
+// Every choice here comes from the seed, so a link always plays the same thing. None of it
+// touches song.pat: the engine plays these around the pattern. Bars loop every four or eight.
+const loop = (bar, n) => ((bar % n) + n) % n;
+const lastHit = row => { for (let s = STEPS - 1; s >= 0; s--) if (row[s]) return s; return -1; };
+// The 808 slides: into a note from the one before, mostly the last note of a phrase; in Drill
+// the last note of every two bars also slides up as it goes.
+const SLIDES = { trap: [0.22, 0.85], drill: [0.45, 0.5], phonk: [0.25, 0.7] };      // [any note, the phrase's last note]
+export function bassMove(bar, s) {
+  const p = SLIDES[song.vibe]; if (!p || !song.pat[6][s]) return null;
+  const b = loop(bar, 4), end = b % 2 === 1 && s === lastHit(song.pat[6]);
+  const into = s > 0 && hash(b * 16 + s, song.seed, 41) < p[end ? 1 : 0];
+  const up = end && song.vibe === 'drill' ? (hash(b, song.seed, 43) < 0.7 ? 12 : 7) : 0;
+  return into || up ? { into, up } : null;
+}
+// A hat roll that changes speed: two 16ths, then 32nds or triplets, getting louder, sometimes
+// falling in pitch. At most one a bar. Returns [step, how loud, semitones] with steps in between.
+export function hatRollAt(bar) {
+  const chance = { trap: 0.6, drill: 0.4 }[song.vibe]; if (!chance || !song.pat[3].some(Boolean)) return null;
+  const b = loop(bar, 8), h = k => hash(b, song.seed, k); if (h(51) >= chance) return null;
+  const from = [2, 4, 8, 10, 12][Math.floor(h(52) * 5)], per = song.vibe === 'drill' || h(53) < 0.45 ? 3 : 2, fall = h(54) < 0.35 ? -1 : 0, hits = [];
+  for (let k = 0; k < 4; k++) for (let j = 0; j < (k < 2 ? 1 : per); j++) hits.push(from + k + j / (k < 2 ? 1 : per));
+  return { from, to: from + 4, hits: hits.map((x, i) => [x, 0.3 + (0.5 * i) / (hits.length - 1), fall * i]) };
+}
+// Steps for the sounds that answer the pattern: the Jersey squeak (two steps with no kick, right
+// after one), the Afrobeats log drum and the Hyphy slap (off the beat, clear of the bass).
+export function squeakAt(bar) {
+  const k = song.pat[0], ok = []; for (let s = 1; s < 15; s++) if (k[s - 1] && !k[s] && !k[s + 1]) ok.push(s);
+  return (ok.length ? ok : [6])[Math.floor(hash(loop(bar, 2), song.seed, 61) * Math.max(1, ok.length))];
+}
+const LOGS = [[3, 6, 11, 14], [2, 5, 10, 13], [3, 7, 10, 14], [2, 7, 11, 13]];
+export function logAt(bar, s) {                          // semitones above the chord's root, or null
+  const line = LOGS[Math.floor(hash(song.seed, 63, 1) * LOGS.length)]; if (!line.includes(s) || song.pat[6][s]) return null;
+  const h = hash(loop(bar, 4) * 16 + s, song.seed, 64); return h < 0.15 ? null : h < 0.6 ? 0 : h < 0.85 ? 7 : 12;
+}
+export function slapAt(bar, s) {
+  if (s % 4 !== 2) return false;
+  const free = [2, 6, 10, 14].filter(x => !song.pat[6][x]), pool = free.length > 1 ? free : [2, 6, 10, 14];
+  const at = Math.floor(hash(loop(bar, 2), song.seed, 66) * pool.length); return s === pool[at] || s === pool[(at + 2) % pool.length];
+}
+export const RIDE = { 0: 0.8, 4: 1, 7: 0.55, 8: 0.8, 12: 1, 15: 0.55 };   // ding, ding-a, ding, ding-a: the swung 16th falls just before the beat
+export const stabKind = () => (hash(song.seed, 68, 1) < 0.5 ? 'strings' : 'horn');
 
 // The note a third above, in the key: two scale steps up from the nearest scale tone.
 export function harmonyAbove(midi) {

@@ -1,6 +1,6 @@
 // engine.js — the sound. One AudioContext, a real mix bus, a sample-accurate
 // clock, and instruments that read the song in song.js.
-import { song, vibe, chordFor, melody, hash, bassStep, harmonyAbove, COMPS, chordInstrument, leadVoice, ROWS, STEPS } from './song.js';
+import { song, vibe, chordFor, melody, hash, bassStep, harmonyAbove, COMPS, chordInstrument, leadVoice, bassMove, hatRollAt, squeakAt, logAt, slapAt, RIDE, stabKind, ROWS, STEPS } from './song.js';
 
 let ctx = null;
 const N = {};            // audio nodes by name
@@ -138,7 +138,10 @@ export async function initAudio() {
   }
   N.lead = gain(1); N.lead.connect(N.music);
   // the chords drift slowly left and right
-  N.keys = gain(1); N.keysPan = ctx.createStereoPanner(); N.keys.connect(N.keysPan).connect(N.music);
+  // Lo-Fi's chords also run through a slow tape wobble: a very short delay whose length drifts.
+  // At rest it is no delay at all, so every other style passes through untouched.
+  N.keys = gain(1); N.keysPan = ctx.createStereoPanner(); N.tape = ctx.createDelay(0.05); N.tape.delayTime.value = 0; N.keys.connect(N.tape).connect(N.keysPan).connect(N.music);
+  { const lfo = ctx.createOscillator(); lfo.frequency.value = 0.55; N.tapeDepth = gain(0); lfo.connect(N.tapeDepth).connect(N.tape.delayTime); lfo.start(); }
   { const lfo = ctx.createOscillator(); lfo.frequency.value = 0.11; N.keysPanDepth = gain(0); lfo.connect(N.keysPanDepth).connect(N.keysPan.pan); lfo.start(); }
   // and an echo on the lead, a dotted eighth long, kept out of the lows and the highs
   N.echo = gain(0); N.echoDelay = ctx.createDelay(2); N.echoFb = gain(0.32);
@@ -171,6 +174,9 @@ export async function initAudio() {
   N.musicSend = gain(0.16); N.musicLow.connect(N.musicSend).connect(N.rev);
   N.leadSend = gain(0.3); N.lead.connect(N.leadSend).connect(N.rev);
   N.drumSend = gain(0.05); N.drumOut.connect(N.drumSend).connect(N.rev);
+
+  // the signature sounds that are drums of their own (squeak, log drum, shaker, ride)
+  N.sig = gain(1); N.sig.connect(N.beat); N.sigSend = gain(0.1); N.sig.connect(N.sigSend).connect(N.rev);
 
   // the hype man's own bus: never ducked, never filtered
   N.hype = gain(1); N.hypeLow = eq('highpass', 110); N.hype.connect(N.hypeLow).connect(N.master);
@@ -223,13 +229,15 @@ const KIT_FX = {
   crunch: { drive: 4.2, levels: 40, tone: 11000, rate: 1.03, crackle: 0 },
   you: { drive: 1.8, levels: 0, tone: 16000, rate: 1, crackle: 0 },
 };
+const DUSTY = { boombap: true, lofi: true };
 export function applyKit() {
   if (!ctx) return;
   if (hallFor !== song.vibe) { hallFor = song.vibe; N.hall.buffer = makeHall(HALL[song.vibe] || 1.7); }
   const k = KIT_FX[song.kit] || KIT_FX.clean, t = ctx.currentTime;
   N.drumSat.curve = tanhCurve(k.drive, k.levels);
   N.drumTone.frequency.setTargetAtTime(k.tone, t, 0.05);
-  N.crackle.gain.setTargetAtTime((vibe().crackle || song.kit === 'dusty') ? k.crackle * 0.6 + (vibe().crackle ? 0.3 : 0) : 0, t, 0.2);
+  const dust = (vibe().crackle || song.kit === 'dusty') ? k.crackle * 0.6 + (vibe().crackle ? 0.3 : 0) : 0;
+  N.crackle.gain.setTargetAtTime(Math.max(dust, song.tone === 'full' && DUSTY[song.vibe] ? 0.2 : 0), t, 0.2);   // Boom Bap and Lo-Fi are dusty whatever the kit
 }
 
 function startCrackle() {
@@ -331,7 +339,7 @@ export function clipAudio() {
 }
 
 // ------------------------------------------------------------------ step
-const HAT_ACC = [1, 0.42, 0.7, 0.42];
+const HAT_ACC = [1, 0.42, 0.7, 0.42], DRILL_ACC = [1, 0.4, 0.5, 0.95, 0.4, 0.5, 0.9, 0.45];   // Drill leans on every third 16th
 function scheduleStep(abs, time) {
   const s = abs % STEPS, bar = Math.floor(abs / STEPS), b4 = bar % 4, v = vibe(), sd = stepDur();
   const t = time + (s % 2 ? swingOffset() : 0);
@@ -339,7 +347,8 @@ function scheduleStep(abs, time) {
 
   { const full = song.tone === 'full', at = ctx.currentTime;
     N.chorus.gain.setTargetAtTime(full ? 0.5 : 0, at, 0.05); N.echo.gain.setTargetAtTime(full ? 0.24 : 0, at, 0.05);
-    N.echoDelay.delayTime.setTargetAtTime(Math.min(1.9, sd * 3), at, 0.05); }
+    N.echoDelay.delayTime.setTargetAtTime(Math.min(1.9, sd * 3), at, 0.05);
+    const wob = full && v.id === 'lofi'; N.tape.delayTime.setTargetAtTime(wob ? 0.006 : 0, at, 0.1); N.tapeDepth.gain.setTargetAtTime(wob ? 0.0022 : 0, at, 0.1); }
   const heat = perf.on ? perf.heat : 0;
   // punchline space: at the end of every 4th bar, when it is hot, the drums step back
   const dropping = perf.on && heat > 55 && b4 === 3 && s >= 14;
@@ -379,7 +388,12 @@ function scheduleStep(abs, time) {
     if (s === 0 && !keysIn && ab > 0 && song.tone === 'full' && mix.bed) pad(chordFor(bar).pad, t, STEPS * sd, 0.4);
   }
 
+  // The style's own sound comes in with the build: never in a voice beat's first bar, never in the breakdown
+  const sig = song.tone === 'full' && !bare && !dropping && (!you || (ab > 0 && leadIn));
+
   // ---- drums
+  const hr = sig ? hatRollAt(bar) : null;
+  if (hr) for (const [x, vel, semis] of hr.hits) if (Math.floor(x) === s) tuned(3, t + (x - s) * spanOf(s), vel, semis);
   for (let r = 0; r < 6; r++) {
     let hit = song.pat[r][s];
     if (r === 1 && fill && s === 15 && !hit && song.pat[1].some(Boolean) && hash(bar, 15, song.seed) < 0.45) hit = 0.55;   // ghost snare into the turn
@@ -387,11 +401,13 @@ function scheduleStep(abs, time) {
     if (r === 4 && !hit && heat > 60 && fill && s === 14) hit = 0.8;
     if (!hit) continue;
     if (dropping && r !== 4) continue;
+    if (r === 3 && hr && s >= hr.from && s < hr.to) continue;                       // the roll has these
     let vel = hit === 1 ? 1 : hit;
     let when = t;
     if (r === 0) vel *= s % 8 === 0 ? 1 : 0.86;
-    if (r === 1 && v.lazy) when += 0.007;
-    if (r === 3) { vel *= HAT_ACC[s % 4] * (0.9 + Math.random() * 0.2); when += (Math.random() - 0.5) * 0.006; }
+    if (r === 1 && v.lazy) when += song.tone === 'full' && DUSTY[v.id] ? 0.013 : 0.007;   // the dusty two sit further back
+    if (r === 3 && song.tone === 'full' && DUSTY[v.id] && s % 4 === 2) when += 0.007;       // and their hats limp
+    if (r === 3) { vel *= (song.tone === 'full' && v.id === 'drill' ? DRILL_ACC[s % 8] : HAT_ACC[s % 4]) * (0.9 + Math.random() * 0.2); when += (Math.random() - 0.5) * 0.006; }
     if (r === 5) { vel *= 0.75; when += (Math.random() - 0.5) * 0.006; }
     drum(r, when, vel);
     // hat rolls
@@ -410,7 +426,7 @@ function scheduleStep(abs, time) {
     let len = 1; while (len < 8 && !song.pat[6][(s + len) % STEPS]) len++;
     const ch = chordFor(bar), is808 = v.bass === '808';
     if (you) { if (bassIn && !bare) own.note((is808 ? ch.bass808 + 12 : ch.bassRound) + bassStep(bar, s, false), t, Math.min(len, 4) * sd, 'bass'); }
-    else if (song.tone === 'full') fullBass(v.id, (is808 ? ch.bass808 : ch.bassRound) + bassStep(bar, s, is808), t, (is808 ? len : Math.min(len, 3)) * sd, v.glide);
+    else if (song.tone === 'full') fullBass(v.id, (is808 ? ch.bass808 : ch.bassRound) + bassStep(bar, s, is808), t, (is808 ? len : Math.min(len, 3)) * sd, v.glide, bassMove(bar, s));
     else if (is808) bass808(ch.bass808 + bassStep(bar, s, true), t, len * sd, 1, v.glide);
     else bassRound(ch.bassRound + bassStep(bar, s, false), t, Math.min(len, 3) * sd, v.glide);
   }
@@ -418,12 +434,14 @@ function scheduleStep(abs, time) {
   // ---- keys
   if (song.keys && keysIn && !bare) {
     const ch = chordFor(bar);
-    const comp = song.vary ? (COMPS[v.id] || [v.comp])[Math.floor(song.seed / 7) % (COMPS[v.id] || [v.comp]).length] : v.comp;
+    const comp = compFor(v);
     const inst = chordInstrument();
     for (const [cs, len, vel] of comp) if (cs === s) ch.keys.forEach((m, i) => inst === 'piano' ? key(m, t + i * 0.012, len * sd, vel * (i === 3 ? 0.7 : 1), N.keys) : chordNote(inst, m, t + (inst === 'pluck' ? i * 0.018 : 0), len * sd, vel * (i === 3 ? 0.7 : 1)));
     // the pad: three styles always had one; in Full every style gets a soft bed under the chords
     if (s === 0 && (v.pad || (song.tone === 'full' && mix.bed))) pad(ch.pad, t, STEPS * sd, v.pad ? 1 : 0.65);
   }
+
+  if (sig) signature(v.id, bar, s, t, sd, you);
 
   // ---- lead (4-bar line)
   if (song.lead && leadIn && !bare) {
@@ -440,6 +458,91 @@ function scheduleStep(abs, time) {
   }
 }
 
+// how long this 16th really lasts, with the swing in it (for hits that fall between steps)
+const spanOf = s => stepDur() + (s % 2 ? -swingOffset() : swingOffset());
+
+// ------------------------------------------------------------------ signature sounds
+// What makes a style that style in two seconds. Slides, rolls, the cowbell lead, the upright and
+// the dust live with their instruments; the ones that are extra parts are played from here.
+function signature(id, bar, s, t, sd, you) {
+  const ch = chordFor(bar), b4 = bar % 4;
+  if (id === 'jersey') {
+    if (song.bass || song.pat[0].some(Boolean)) { const q = squeakAt(bar); if (s === q) squeak(t, 1, false); if (s === q + 1) squeak(t, 0.8, true); }
+    // your voice, stabbed on the off-beats, in the bars your phrase leaves open
+    if (you && own.stab && !song.pads && !decksHook.on && !perf.on && b4 % 2 === 1 && s % 4 === 2 && hash(b4 * 16 + s, song.seed, 71) < 0.6) own.stab(ch.root + (s > 8 ? 7 : 0), t, Math.min(0.13, sd), s > 8 ? 1 : 0);
+  } else if (id === 'soul') {
+    if (!song.keys) return;
+    if (you) {
+      // chipmunk soul: the phrase sped up and cut on the chord rhythm, behind the beat, in the bars it isn't being said
+      if (!own.chip || song.pads || decksHook.on || b4 % 2 === 0) return;
+      const comp = compFor(vibe()); comp.forEach(([cs, len, vel], i) => { if (cs === s) own.chip(t, (bar >> 1) * comp.length + i, len * sd * 0.92, vel); });
+    } else if (s === 0 && (b4 === 0 || chordFor(bar - 1).deg !== ch.deg)) stab(stabKind(), ch.keys.slice(0, 3), t, Math.min(0.9, sd * 5));
+  } else if (id === 'afro') {
+    shaker(t, SHAKE[s % 4]);
+    const o = song.bass ? logAt(bar, s) : null; if (o !== null) logDrum(t, ch.bassRound + 12 + o, 1);
+  } else if (id === 'hyphy') {
+    if (song.bass && slapAt(bar, s)) slap(t, ch.bass808 + 12, song.pat[6][s] ? 0.45 : 1);      // on top of a bass note it only adds the bite
+  } else if (id === 'jazzrap') {
+    if (RIDE[s]) ride(t, RIDE[s]);
+  }
+}
+const SHAKE = [1, 0.38, 0.62, 0.45];
+const compFor = v => (song.vary ? (COMPS[v.id] || [v.comp])[Math.floor(song.seed / 7) % (COMPS[v.id] || [v.comp]).length] : v.comp);
+// the bed squeak: a quick narrow chirp, gliding up, then its answer gliding down
+function squeak(t, vel, down) {
+  const o = ctx.createOscillator(), bp = ctx.createBiquadFilter(), g = gain(0), a = down ? 1180 : 760, b = down ? 700 : 1240;
+  o.type = 'sawtooth'; o.frequency.setValueAtTime(a, t); o.frequency.exponentialRampToValueAtTime(b, t + 0.075);
+  bp.type = 'bandpass'; bp.Q.value = 3; bp.frequency.setValueAtTime(a * 1.6, t); bp.frequency.exponentialRampToValueAtTime(b * 1.6, t + 0.075);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.21 * vel, t + 0.012); g.gain.setValueAtTime(0.21 * vel, t + 0.06); g.gain.linearRampToValueAtTime(0, t + 0.095);
+  o.connect(bp).connect(g).connect(N.sig); o.start(t); o.stop(t + 0.11);
+}
+// the log drum: a pitched sine that drops fast onto its note, with a soft knock
+function logDrum(t, midi, vel) {
+  const f = mtof(midi), o = ctx.createOscillator(), g = gain(0), n = ctx.createBufferSource(), nf = eq2('bandpass', 520, 1.4), ng = gain(0);
+  o.frequency.setValueAtTime(f * 1.9, t); o.frequency.exponentialRampToValueAtTime(f, t + 0.045);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.3 * vel, t + 0.004); g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+  n.buffer = bassNoise(); ng.gain.setValueAtTime(0.25 * vel, t); ng.gain.exponentialRampToValueAtTime(0.001, t + 0.03);
+  o.connect(g).connect(N.sig); n.connect(nf).connect(ng).connect(N.sig); o.start(t); o.stop(t + 0.26); n.start(t); n.stop(t + 0.04);
+}
+// The shaker and the ride are drawn once into small buffers, so a hit costs one player and a gain
+let shakeBuf = null, rideBuf = null;
+const lcg = seed => () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+function shaker(t, vel) {
+  if (!shakeBuf) {
+    const sr = ctx.sampleRate, d = (shakeBuf = ctx.createBuffer(1, Math.round(sr * 0.075), sr)).getChannelData(0), rnd = lcg(4242);
+    for (let i = 0; i < d.length; i++) { const x = i / sr; d[i] = rnd() * Math.min(1, x / 0.016) * Math.exp(-Math.max(0, x - 0.016) * 75); }
+  }
+  bufHit(shakeBuf, t, 0.13 * vel, 1, 'highpass', 5200);
+}
+function ride(t, vel) {
+  if (!rideBuf) {
+    const sr = ctx.sampleRate, d = (rideBuf = ctx.createBuffer(1, Math.round(sr * 0.9), sr)).getChannelData(0), rnd = lcg(9191);
+    const parts = [[2870, 1, 4], [3610, 0.7, 5], [4440, 0.8, 6], [5320, 0.6, 7], [6730, 0.5, 9], [8150, 0.35, 12]];      // an uneven stack of partials: metal, not a note
+    for (let i = 0; i < d.length; i++) { const x = i / sr; let y = rnd() * (0.5 * Math.exp(-x * 60) + 0.16 * Math.exp(-x * 7)); for (const [f, a, k] of parts) y += 0.2 * a * Math.sin(2 * Math.PI * f * x) * Math.exp(-x * k); d[i] = y * Math.min(1, x / 0.001); }
+  }
+  bufHit(rideBuf, t, 0.075 * vel, 1, 'highpass', 2400);
+}
+function bufHit(buf, t, level, rate, type, freq) {
+  const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = gain(level);
+  src.buffer = buf; src.playbackRate.value = rate; f.type = type; f.frequency.value = freq; src.connect(f).connect(g).connect(N.sig); src.start(t);
+}
+// the hyphy slap: two buzzy saws apart, a filter that snaps shut, gone in a tenth of a second
+function slap(t, midi, vel = 1) {
+  const f = mtof(midi), lp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter(), g = gain(0);
+  lp.type = 'lowpass'; lp.Q.value = 4; lp.frequency.setValueAtTime(2600, t); lp.frequency.exponentialRampToValueAtTime(420, t + 0.09); hp.type = 'highpass'; hp.frequency.value = 90;
+  for (const d of [-18, 18]) { const o = osc('sawtooth', f, t); o.detune.value = d; o.connect(gain(0.4)).connect(lp); o.start(t); o.stop(t + 0.14); }
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.62 * vel, t + 0.003); g.gain.setValueAtTime(0.62 * vel, t + 0.045); g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+  lp.connect(hp).connect(g).connect(N.bass);
+}
+// Soul's stab on a chord change: warm strings, or a small muted horn section
+function stab(kind, midis, t, dur) {
+  const lp = ctx.createBiquadFilter(), g = gain(0), horn = kind === 'horn', level = horn ? 0.075 : 0.06;
+  lp.type = 'lowpass'; lp.Q.value = 0.6; lp.frequency.setValueAtTime(horn ? 700 : 1100, t); lp.frequency.linearRampToValueAtTime(horn ? 1700 : 1900, t + 0.06); lp.frequency.setTargetAtTime(900, t + 0.1, 0.25);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(level, t + (horn ? 0.025 : 0.05)); g.gain.setTargetAtTime(level * 0.55, t + 0.08, 0.15); g.gain.setTargetAtTime(0, t + dur, 0.08);
+  for (const m of midis) for (const [w, d, l] of horn ? [['sawtooth', -4, 0.6], ['triangle', 4, 0.8]] : [['sawtooth', -9, 0.6], ['sawtooth', 9, 0.6]]) { const o = osc(w, mtof(m), t); o.detune.value = d; o.connect(gain(l)).connect(lp); o.start(t); o.stop(t + dur + 0.6); }
+  lp.connect(g).connect(N.keys);
+}
+
 // ------------------------------------------------------------------ drums
 const DRUM_SAMPLE = ['kick', 'snare', 'clap', 'hat', 'ohat', 'rim'];
 function sample(name, t, vel, rate, dest) {
@@ -453,6 +556,8 @@ let openHat = null, hatSide = false;
 // (the pads tell the picture it was you, so it lights red; semis tunes just this one hit)
 let byYou = false;
 export function hitDrum(r, t, vel, semis = 0) { const was = drumTune.semis; byYou = true; drumTune.semis = was + semis; try { drum(r, t, vel); } finally { byYou = false; drumTune.semis = was; } }
+// one of adlib's own hits at another pitch
+function tuned(r, t, vel, semis) { const was = drumTune.semis; drumTune.semis = was + semis; try { drum(r, t, vel); } finally { drumTune.semis = was; } }
 function drum(r, t, vel) {
   const name = DRUM_SAMPLE[r], k = KIT_FX[song.kit] || KIT_FX.clean;
   emit('hit', r, t, vel, byYou);
@@ -464,7 +569,7 @@ function drum(r, t, vel) {
     if (under && kit[name]) sample(name, t, vel * [1, 0.85, 0.7, 0.34, 0.36, 0.55][r] * under, k.rate, N.drums);   // the real kit, underneath you
     return;
   }
-  if (r === 5 && vibe().cowbell) return cowbell(t, vel);
+  if (r === 5 && vibe().cowbell) return song.tone === 'full' ? cowbellNote(chordFor(0).root + 24, t, 0.45 * vel, N.drums) : cowbell(t, vel);   // under a cowbell melody it plays the key's note, quieter
   if (kit[name]) {
     const level = [1, 0.85, 0.7, 0.34, 0.36, 0.55][r];
     const rate = k.rate * (r === 3 ? 0.98 + Math.random() * 0.04 : 1);
@@ -554,7 +659,7 @@ function bassRound(midi, t, dur, glide) {
 // ------------------------------------------------------------------ full bass
 // One instrument per style, picked with the Bass sound control. Classic is bass808 and
 // bassRound above. These are starting recipes, tuned by ear.
-let noiseBuf = null, driveCurve = null;   // for the Full bass
+let noiseBuf = null, driveCurve = null, hardCurve = null;   // for the Full bass
 function bassNoise() {
   if (!noiseBuf) { noiseBuf = ctx.createBuffer(1, Math.round(ctx.sampleRate * 0.05), ctx.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
   return noiseBuf;
@@ -567,22 +672,44 @@ function thump(t, freq, len, level) {                  // a short burst of filte
 }
 const osc = (type, f, t) => { const o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(f, t); return o; };
 // measured trims, so the six Full basses come out equally loud (each about -15 dB on its own)
-const BASS_TRIM = { hyphy: 1.36, phonk: 1.36, jazzrap: 0.71, trap: 0.74, drill: 1.36, jersey: 1.36, gfunk: 1.32, boombap: 0.71, soul: 0.71, lofi: 0.97, afro: 1.33 };
-function fullBass(id, midi, t, dur, glide) {
+const BASS_TRIM = { hyphy: 1.36, phonk: 0.86, jazzrap: 0.74, trap: 0.74, drill: 1.36, jersey: 1.36, gfunk: 1.32, boombap: 0.66, soul: 0.71, lofi: 0.9, afro: 1.33 };
+function fullBass(id, midi, t, dur, glide, move) {
   const f = mtof(midi), oscs = [], out = gain(0);
   const ringing = lastBass && lastBass.end > t + 0.005, from = lastBass ? lastBass.f : f;
   if (lastBass) { lastBass.g.gain.cancelScheduledValues(t); lastBass.g.gain.setTargetAtTime(0, t, 0.012); for (const o of lastBass.os || [lastBass.o]) o.stop(t + 0.15); }
-  const slide = (o, mul = 1) => { if (glide && ringing && from !== f) { o.frequency.setValueAtTime(from * mul, t); o.frequency.exponentialRampToValueAtTime(f * mul, t + 0.08); } };
+  // a slide takes a 16th or so to arrive: from the note before, or from a fifth below when that was the same note
+  const into = move && move.into ? { from: from !== f ? from : f * 0.667, time: Math.min(dur * 0.6, stepDur() * (id === 'drill' ? 1.3 : 0.9)) } : glide && ringing && from !== f ? { from, time: 0.08 } : null;
+  const up = move && move.up ? Math.pow(2, move.up / 12) : 1;                 // and Drill's last note leaves upward
+  const slide = (o, mul = 1) => {
+    if (into) { o.frequency.setValueAtTime(into.from * mul, t); o.frequency.exponentialRampToValueAtTime(f * mul, t + into.time); }
+    if (up !== 1) { o.frequency.setValueAtTime(f * mul, t + dur * 0.62); o.frequency.exponentialRampToValueAtTime(f * mul * up, t + dur * 0.9); }
+  };
   let hold = Math.max(0.12, dur * 0.85), tail = 0.08, level = 0.8;
   if (id === 'trap') {
     // 808 with drive: a sharp knock down to the note, a click, a long tail
     const o = osc('sine', f, t), sh = ctx.createWaveShaper();
     if (!driveCurve) driveCurve = tanhCurve(1.25);
     sh.curve = driveCurve; sh.oversample = '2x';
-    if (glide && ringing && from !== f) slide(o); else { o.frequency.setValueAtTime(f * 3.2, t); o.frequency.exponentialRampToValueAtTime(f, t + 0.03); }
+    if (into) slide(o); else { o.frequency.setValueAtTime(f * 3.2, t); o.frequency.exponentialRampToValueAtTime(f, t + 0.03); }
     o.connect(sh).connect(out); oscs.push(o); thump(t, 3000, 0.006, 0.35);
     hold = Math.max(0.2, dur * 0.95); tail = 0.32; level = 0.72;
-  } else if (id === 'drill' || id === 'jersey' || id === 'phonk' || id === 'hyphy') {
+  } else if (id === 'phonk') {
+    // the same 808 pushed until it breaks up: heavy drive, then a lowpass so the fizz stays off the cowbell
+    const o = osc('sine', f, t), sh = ctx.createWaveShaper(), lp = ctx.createBiquadFilter();
+    if (!hardCurve) hardCurve = tanhCurve(5);
+    sh.curve = hardCurve; sh.oversample = '4x'; lp.type = 'lowpass'; lp.frequency.value = 1100; lp.Q.value = 0.5;
+    if (into) slide(o); else { o.frequency.setValueAtTime(f * 3, t); o.frequency.exponentialRampToValueAtTime(f, t + 0.035); }
+    o.connect(sh).connect(lp).connect(out); oscs.push(o); thump(t, 3000, 0.006, 0.25);
+    hold = Math.max(0.18, dur * 0.95); tail = 0.2; level = 0.7;
+  } else if (id === 'jazzrap') {
+    // an upright: a woody thump, a round note that leans up into pitch, and a quick natural fade
+    const lp = ctx.createBiquadFilter(), o = osc('sine', f, t), tri = osc('triangle', f, t), body = gain(1);
+    lp.type = 'lowpass'; lp.Q.value = 0.8; lp.frequency.setValueAtTime(950, t); lp.frequency.exponentialRampToValueAtTime(300, t + 0.13);
+    for (const x of [o, tri]) { x.frequency.setValueAtTime(f * 0.94, t); x.frequency.exponentialRampToValueAtTime(f, t + 0.05); }
+    body.gain.setValueAtTime(1, t + 0.02); body.gain.setTargetAtTime(0.25, t + 0.03, 0.17);
+    o.connect(lp); tri.connect(gain(0.55)).connect(lp); lp.connect(body).connect(out); oscs.push(o, tri);
+    thump(t, 220, 0.03, 0.7); hold = Math.min(Math.max(hold, 0.3), 0.6); tail = 0.09; level = 0.95;
+  } else if (id === 'drill' || id === 'jersey' || id === 'hyphy') {
     // detuned saws growling through a moving filter, with a sine under them
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 3;
     lp.frequency.setValueAtTime(1500, t); lp.frequency.exponentialRampToValueAtTime(380, t + 0.25);
@@ -596,10 +723,11 @@ function fullBass(id, midi, t, dur, glide) {
     for (const [ty, l] of [['sawtooth', 0.32], ['square', 0.2]]) { const o = osc(ty, f, t); slide(o); o.connect(gain(l)).connect(lp); oscs.push(o); }
     const sub = osc('sine', f, t); slide(sub); sub.connect(gain(0.5)).connect(out); oscs.push(sub);
     lp.connect(out); tail = 0.1; level = 0.7;
-  } else if (id === 'boombap' || id === 'soul' || id === 'jazzrap') {
-    // a finger bass: a soft thump, then a round note that closes fast
+  } else if (id === 'boombap' || id === 'soul') {
+    // a finger bass: a soft thump, then a round note that closes fast (Boom Bap's is filtered darker, off a dusty record)
+    const dark = id === 'boombap';
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 1;
-    lp.frequency.setValueAtTime(1300, t); lp.frequency.exponentialRampToValueAtTime(340, t + 0.08);
+    lp.frequency.setValueAtTime(dark ? 700 : 1300, t); lp.frequency.exponentialRampToValueAtTime(dark ? 220 : 340, t + 0.08);
     const o = osc('sine', f, t), tri = osc('triangle', f, t); slide(o); slide(tri);
     o.connect(lp); tri.connect(gain(0.35)).connect(lp); lp.connect(out); oscs.push(o, tri);
     thump(t, 280, 0.018, 0.5); hold = Math.min(hold, 0.5); tail = 0.07; level = 0.95;
@@ -608,7 +736,8 @@ function fullBass(id, midi, t, dur, glide) {
     const o = osc('sine', f, t), h = osc('sine', f * 2, t), lfo = osc('sine', 5, t), dep = gain(f * 0.0035);
     lfo.connect(dep); dep.connect(o.frequency); dep.connect(h.frequency);
     slide(o); slide(h, 2);
-    o.connect(out); h.connect(gain(0.15)).connect(out); oscs.push(o, h, lfo);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.5; lp.frequency.value = 260;                 // dark, like the rest of the tape
+    o.connect(lp); h.connect(gain(0.15)).connect(lp); lp.connect(out); oscs.push(o, h, lfo);
     tail = 0.12; level = 0.9;
     out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(level * BASS_TRIM.lofi, t + 0.025);
   } else {
@@ -621,11 +750,12 @@ function fullBass(id, midi, t, dur, glide) {
   }
   level *= BASS_TRIM[id] || 1;
   if (id !== 'lofi') { out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(level, t + 0.004); }
-  out.gain.setValueAtTime(level, t + hold * 0.5); out.gain.setTargetAtTime(0, t + hold * 0.5, Math.max(0.03, tail));
+  const held = hold * (up !== 1 ? 0.95 : 0.5);                                  // a note that slides up has to last long enough to hear it
+  out.gain.setValueAtTime(level, t + held); out.gain.setTargetAtTime(0, t + held, Math.max(0.03, tail));
   out.connect(N.bass);
   const end = t + hold + tail * 6 + 0.1;
   for (const o of oscs) { o.start(t); o.stop(end); }
-  lastBass = { o: oscs[0], os: oscs, g: out, f, end: t + hold };
+  lastBass = { o: oscs[0], os: oscs, g: out, f: f * up, end: t + hold };
 }
 export { fullBass };
 
@@ -672,6 +802,15 @@ function cowbell(t, vel) {
   for (const fr of [540, 800]) { const x = ctx.createOscillator(); x.type = 'square'; x.frequency.value = fr; x.connect(bp); x.start(t); x.stop(t + 0.4); }
   out.gain.setValueAtTime(0.32 * vel, t); out.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
   bp.connect(out).connect(N.drums);
+}
+
+// and the cowbell with a pitch: the same two squares, on a note. Phonk's melody.
+function cowbellNote(midi, t, vel, dest = N.lead) {
+  while (midi > 86) midi -= 12;
+  const f = mtof(midi), out = gain(0), bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f * 1.5; bp.Q.value = 1.2;
+  for (const [m, l] of [[1, 0.6], [1.483, 0.4]]) { const x = osc('square', f * m, t); x.connect(gain(l)).connect(bp); x.start(t); x.stop(t + 0.42); }
+  out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(0.17 * vel, t + 0.002); out.gain.exponentialRampToValueAtTime(0.05 * vel, t + 0.07); out.gain.exponentialRampToValueAtTime(0.0005, t + 0.4);
+  bp.connect(out).connect(dest);
 }
 
 // ------------------------------------------------------------------ full lead
@@ -816,6 +955,7 @@ function wormNote(type, midi, t, dur) {
 function lead(midi, t, dur, type, vel = 1) {
   if (mine()) return own.note(midi, t, dur + 0.05, 'lead');
   if (isWorm(type)) { if (song.tone !== 'full') return whistleNote(midi, t, dur); if (vel < 1) return; return wormNote(type, midi, t, dur); }
+  if (type === 'cowbell') return cowbellNote(midi + 12, t, vel);
   if (song.tone === 'full' && type !== 'keys') return fullLead(type, midi, t, dur, vel);
   if (type === 'bell') bell(midi + 12, t, 0.9);
   else if (type === 'whistle') whistleNote(midi, t, dur);
@@ -835,6 +975,8 @@ export function setPerf({ on: isOn, heat, rapping }) {
   N.lead.gain.setTargetAtTime(perf.on && perf.rapping ? 0.12 : 1, t, perf.rapping ? 0.08 : 0.6);
   N.music.gain.setTargetAtTime(perf.on && perf.rapping ? 0.62 : 0.8, t, 0.2);
 }
+// each new sound on its own, so a test can set it against what was there before
+export const soundParts = { squeak, logDrum, shaker, ride, slap, stab, cowbellNote, crash, chordNote, pad, lead };
 export const levelOf = (() => { let buf = null; return () => {
   if (!ctx) return 0; if (!buf) buf = new Uint8Array(N.analyser.fftSize);
   N.analyser.getByteTimeDomainData(buf); let s = 0;

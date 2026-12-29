@@ -4,7 +4,7 @@
 // is stretched across notes for the bass and the melody. Nothing leaves the browser.
 import { getCtx, nodes as N, mtof , tuneRatio, stepDur } from './engine.js';
 import { stopsFor, clampStop, render as bendRender } from './bend.js';
-import { song } from './song.js';
+import { song, vibe, SCALES } from './song.js';
 
 // Things to say. Each has a hard hit (b p d g k t), something sharp (s sh ch t k z j f)
 // and an open vowel, so every part of the kit has something to be made from.
@@ -452,6 +452,30 @@ export function playPad(k, t, semis = 0, stop) {
   g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.8, t + 0.003); g.gain.setValueAtTime(0.8, t + len * 0.85); g.gain.linearRampToValueAtTime(0, t + len);
   src.connect(f).connect(g).connect(N.lead); src.start(t); src.stop(t + len + 0.02);
   light(k, t, 'you');
+}
+
+// One syllable as a short stab (Jersey, on the off-beats): the first or second sound of the phrase,
+// near the voice's own pitch, cut tight.
+export function voiceStab(midi, t, len, k = 0) {
+  const set = chopBufs(); if (!set || !set.length) return;
+  k %= set.length; const ctx = getCtx(), src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+  const home = 12 * Math.log2(voice.f0 / 440) + 69; while (midi > home + 7) midi -= 12; while (midi < home - 5) midi += 12;
+  src.buffer = set[k]; src.playbackRate.value = voice.pitched ? mtof(midi) / voice.f0 : 1; f.type = 'highpass'; f.frequency.value = 350;
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.4, t + 0.003); g.gain.setValueAtTime(0.4, t + len * 0.75); g.gain.linearRampToValueAtTime(0, t + len);
+  src.connect(f).connect(g).connect(N.lead); src.start(t); src.stop(t + len + 0.02); light(k, t, 'adlib');
+}
+// Chipmunk soul: the phrase sped up by five to seven semitones (whichever keeps it in the key),
+// entered a syllable further on each time and cut to the chord's length. Dark and low, behind the beat.
+export function voiceChip(t, k, len, vel) {
+  const set = chopBufs(), buf = voice.bufs.word; if (!buf) return;
+  const n = set && set.length ? set.length : 1, from = n > 1 ? Math.max(0, chopStarts[k % n]) : 0, v = vibe(), sc = SCALES[v.scale] || SCALES.minor;
+  const home = Math.round(12 * Math.log2(voice.f0 / 440) + 69) - v.key - song.key, semis = [5, 7, 6].find(x => sc.includes((((home + x) % 12) + 12) % 12)) || 7;
+  const rate = Math.pow(2, semis / 12), ctx = getCtx(), src = ctx.createBufferSource(), hp = ctx.createBiquadFilter(), lp = ctx.createBiquadFilter(), g = ctx.createGain();
+  const d = Math.min(len, (buf.duration - from) / rate); if (d < 0.04) return;
+  const level = 0.3 * vel;
+  src.buffer = buf; src.playbackRate.value = rate; hp.type = 'highpass'; hp.frequency.value = 320; lp.type = 'lowpass'; lp.frequency.value = 3200;
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(level, t + 0.006); g.gain.setValueAtTime(level, t + d - 0.02); g.gain.linearRampToValueAtTime(0, t + d);
+  src.connect(hp).connect(lp).connect(g).connect(N.lead); src.start(t, from); src.stop(t + d + 0.02); if (n > 1) light(k % n, t, 'adlib');
 }
 
 // the vowel chopped on 16ths and climbing, into the turn
