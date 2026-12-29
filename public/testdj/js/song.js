@@ -38,7 +38,7 @@ export const VIBES = [
   },
   {
     id: 'gfunk', name: 'G-Funk', bpm: 94, swing: 57, key: 56, scale: 'minor', prog: [0, 0, 5, 4],
-    kit: 'clean', bass: 'round', glide: true, lead: 'whistle', pad: false, leadDensity: 0.45,
+    kit: 'clean', bass: 'round', glide: true, lead: 'worm', pad: false, leadDensity: 0.45,
     chords: 'synth', comp: [[0, 12, 0.7], [14, 2, 0.5]],
     pat: ['x.......x..x....', '....x.......x..x', '....x.......x...', 'x.x.x.x.x.x.x.x.', '.......x........', '...x............', 'x..x....x..x..x.'],
   },
@@ -94,7 +94,7 @@ export const CHORD_SETS = {
   jersey: ['stab', 'synth'], hyphy: ['stab', 'synth', 'pluck'], jazzrap: ['ep', 'piano', 'organ'], phonk: ['strings', 'organ'],
 };
 export const LEAD_SETS = {
-  lofi: ['pluck', 'bell'], soul: ['whistle', 'horn', 'pluck'], boombap: ['pluck', 'horn', 'bell', 'whistle'], gfunk: ['whistle', 'pluck'],
+  lofi: ['pluck', 'bell'], soul: ['whistle', 'horn', 'pluck'], boombap: ['pluck', 'horn', 'bell', 'whistle'], gfunk: ['worm', 'whine', 'squiggle'],
   afro: ['pluck', 'bell'], trap: ['bell', 'pluck'], drill: ['bell', 'whistle'], jersey: ['pluck', 'bell'],
   hyphy: ['pluck', 'whistle'], jazzrap: ['horn', 'pluck'], phonk: ['bell', 'pluck'],
 };
