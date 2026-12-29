@@ -1,6 +1,6 @@
 // engine.js — the sound. One AudioContext, a real mix bus, a sample-accurate
 // clock, and instruments that read the song in song.js.
-import { song, vibe, chordFor, melody, hash, bassStep, harmonyAbove, COMPS, chordInstrument, leadVoice, bassMove, hatRollAt, squeakAt, logAt, slapAt, RIDE, stabKind, fillAt, ROWS, STEPS } from './song.js';
+import { song, vibe, chordFor, melody, hash, bassStep, harmonyAbove, COMPS, chordInstrument, leadVoice, bassMove, hatRollAt, squeakAt, logAt, slapAt, RIDE, stabKind, fillAt, songBar, sectionAt, hookMelody, hookLayer, hookKind, ROWS, STEPS } from './song.js';
 
 let ctx = null;
 const N = {};            // audio nodes by name
@@ -300,13 +300,13 @@ function tick() {
   }
 }
 // Play picks up where a pause left off; after a stop it starts from the top.
-let paused = false, endStep = -1;
+let paused = false, endStep = -1, clip = false;           // clip: the beat is running for a clip, eight bars of verse into eight of hook
 // For the clip: start at an exact audio time, a voice beat straight at its drop (crash, kit,
 // melody and the whole phrase on bar one), and stop scheduling before a given step.
 export function playAt(time, { drop = false } = {}) {
   if (!ctx) return;
   const A = ARRANGE[song.vary ? song.seed % ARRANGE.length : 0];
-  nextStep = 0; arcFrom = drop ? -A.full : 0; endStep = -1;
+  nextStep = 0; arcFrom = drop ? -A.full : 0; endStep = -1; clip = true;
   nextTime = time; playing = true; paused = false; lastBass = null; startTimer(); tick();
 }
 export function endAt(abs) { endStep = abs; }
@@ -317,7 +317,7 @@ export function lastHit(t) { drum(0, t, 1); crash(t, 0.7); }
 export const isPaused = () => paused;
 export function play() {
   if (!ctx || playing) return;
-  if (!paused) { nextStep = 0; arcFrom = 0; }
+  if (!paused) { nextStep = 0; arcFrom = 0; } clip = false;
   nextTime = ctx.currentTime + 0.06; playing = true; paused = false; lastBass = null; tick();
 }
 export function pause() {
@@ -368,10 +368,15 @@ function scheduleStep(abs, time) {
   under = !you || bare ? 0 : fullIn ? 0.6 : bassIn && ab > 0 ? 0.28 : 0;
   // Fills (Full only), counted from the first four-bar line after the build is done. They work
   // around what was already there: nothing on the breakdown bar, under the chopped turn or in the punchline space.
-  const n = song.tone === 'full' ? bar - (you ? Math.ceil((arcFrom + A.full) / 4) * 4 : 0) : -1;
+  const full = song.tone === 'full', n = full ? songBar(bar - (you ? Math.ceil((arcFrom + A.full) / 4) * 4 : 0), clip) : -1;
+  // Verse and hook: in the hook the chords start somewhere else, the melody is another line, and
+  // one more layer joins. The verse holds the melody and the chord bed back a little, so the lift
+  // comes from the hook having room rather than from being louder.
+  const sec = sectionAt(n), part = sec.part, inHook = part === 'hook', layer = inHook && !bare ? hookLayer() : '', open = layer === 'open';
+  const leadVel = !full ? 1 : inHook ? 0.95 : 0.8, bedLvl = !full ? 1 : inHook ? 1 : 0.85;
   const chopping = you && s >= 12 && keysIn && A.chop && b4 === A.chop - 1 && !bare;
   const fl = bare ? null : fillAt(n, keptDrums.on), out = !!(fl && fl.drop && s >= 8);
-  const last = s === 0 && n > 0 ? fillAt(n - 1, keptDrums.on) : null;                       // did the bar before lead into this one?
+  const last = s === 0 && n > 0 && abs > 0 ? fillAt(n - 1, keptDrums.on) : null;                       // did the bar before lead into this one?
   if (fl && fl.size === 'small' && you && keysIn && A.chop === 4) fl.hits = [];              // the chop is this bar's fill
   if (you) {
     // Your phrase is the hook. Whole at the top and alone in the breakdown. In between it
@@ -382,6 +387,7 @@ function scheduleStep(abs, time) {
     else if (s === 0 && !decksHook.on) {
       const c = ab >= A.full ? (ab - A.full) % A.cycle : -1;
       if (ab === 0 || bare) hook(t);
+      else if (!perf.on && inHook) { if (sec.at % 2 === 0) hook(t, { gain: sec.at ? 0.56 : 0.8, half: sec.at % 4 === 2, wet: sec.at > 0, sd }); }   // twice as often in the hook
       else if (!perf.on) {
         if (ab === A.full) hook(t, { gain: 0.8 });
         else if (ab === A.keys || c === 8) hook(t, { gain: 0.56, wet: true, sd });
@@ -401,7 +407,7 @@ function scheduleStep(abs, time) {
   const sig = song.tone === 'full' && !bare && !dropping && !out && (!you || (ab > 0 && leadIn));
 
   // ---- drums
-  let hr = sig ? hatRollAt(bar) : null; if (hr && fl && hr.to > 8) hr = null;       // one roll at a time
+  let hr = sig ? hatRollAt(bar, open) : null; if (hr && fl && hr.to > 8) hr = null;       // one roll at a time
   if (hr) for (const [x, vel, semis] of hr.hits) if (Math.floor(x) === s) tuned(3, t + (x - s) * spanOf(s), vel, semis);
   for (let r = 0; r < 6; r++) {
     let hit = song.pat[r][s];
@@ -430,46 +436,49 @@ function scheduleStep(abs, time) {
   }
   if (fl && !dropping && !chopping) for (const [x, row, vel, semis] of fl.hits) if (Math.floor(x) === s) {
     if (x === s && typeof row === 'number' && song.pat[row][s] && !out) continue;              // the pattern has this one already
-    fillHit(row, t + (x - s) * spanOf(s), vel, semis, bar);
+    fillHit(row, t + (x - s) * spanOf(s), vel, semis, bar, part);
   }
   if (fl && fl.swell && s === 8) swell(time + 8 * sd, 8 * sd);
-  if (last && (last.turn || last.swell) && !landing && !(you && (ab - A.full) % A.cycle === 0)) crash(t, last.turn ? 0.5 : 0.4);
+  const turning = n > 0 && s === 0 && (sec.at === 0);
+  if ((turning || (last && last.swell)) && !landing && !(you && (ab - A.full) % A.cycle === 0)) crash(t, turning ? 0.5 : 0.4);
   if (landing) { crash(t, 0.5); if (kit.deep) sample('deep', t, 0.7, 1, N.drums); }
 
   // ---- bass
   if (song.bass && song.pat[6][s] && !dropping && !out) {
     let len = 1; while (len < 8 && !song.pat[6][(s + len) % STEPS]) len++;
     if (fl && fl.drop) len = Math.min(len, 8 - s);                                   // let go in time for the drop-out
-    const ch = chordFor(bar), is808 = v.bass === '808';
-    if (you) { if (bassIn && !bare) own.note((is808 ? ch.bass808 + 12 : ch.bassRound) + bassStep(bar, s, false), t, Math.min(len, 4) * sd, 'bass'); }
-    else if (song.tone === 'full') fullBass(v.id, (is808 ? ch.bass808 : ch.bassRound) + bassStep(bar, s, is808), t, (is808 ? len : Math.min(len, 3)) * sd, v.glide, bassMove(bar, s));
+    const ch = chordFor(bar, part), is808 = v.bass === '808';
+    if (you) { if (bassIn && !bare) own.note((is808 ? ch.bass808 + 12 : ch.bassRound) + bassStep(bar, s, false, part), t, Math.min(len, 4) * sd, 'bass'); }
+    else if (song.tone === 'full') fullBass(v.id, (is808 ? ch.bass808 : ch.bassRound) + bassStep(bar, s, is808, part), t, (is808 ? len : Math.min(len, 3)) * sd, v.glide, bassMove(bar, s));
     else if (is808) bass808(ch.bass808 + bassStep(bar, s, true), t, len * sd, 1, v.glide);
     else bassRound(ch.bassRound + bassStep(bar, s, false), t, Math.min(len, 3) * sd, v.glide);
   }
 
   // ---- keys
   if (song.keys && keysIn && !bare) {
-    const ch = chordFor(bar);
+    const ch = chordFor(bar, part);
     const comp = compFor(v);
     const inst = chordInstrument();
     for (const [cs, len, vel] of comp) if (cs === s) ch.keys.forEach((m, i) => inst === 'piano' ? key(m, t + i * 0.012, len * sd, vel * (i === 3 ? 0.7 : 1), N.keys) : chordNote(inst, m, t + (inst === 'pluck' ? i * 0.018 : 0), len * sd, vel * (i === 3 ? 0.7 : 1)));
     // the pad: three styles always had one; in Full every style gets a soft bed under the chords
-    if (s === 0 && (v.pad || (song.tone === 'full' && mix.bed))) pad(ch.pad, t, STEPS * sd, v.pad ? 1 : 0.65);
+    if (s === 0 && (v.pad || (song.tone === 'full' && mix.bed))) pad(ch.pad, t, STEPS * sd, (v.pad ? 1 : 0.65) * bedLvl);
+    if (s === 0 && layer === 'pad') pad(ch.pad.map(m => m + 12), t, STEPS * sd, 0.45);        // the hook's layer: the pad again, an octave up
+    if (s === 0 && layer === 'strings') strings(ch.keys.slice(0, 3).map(m => m + 12), t, STEPS * sd);
   }
 
-  if (sig) signature(v.id, bar, s, t, sd, you);
+  if (sig) signature(v.id, bar, s, t, sd, you, part, open);
 
   // ---- lead (4-bar line)
   if (song.lead && leadIn && !bare) {
     const at = b4 * STEPS + s;
-    const lv = leadVoice(), worm = isWorm(lv) && song.tone === 'full' && !mine(), line = melody();
+    const lv = leadVoice(), worm = isWorm(lv) && song.tone === 'full' && !mine(), line = inHook ? hookMelody() : melody();
     for (const n of line) if (n.s === at) {
       // a worm is one voice that slides: hold each note until the next one (up to six 16ths) so there is something to slide from
-      if (worm) { let gap = 64 - n.s + (line[0] ? line[0].s : 0); for (const m of line) if (m.s > n.s && m.s - n.s < gap) gap = m.s - n.s; lead(n.midi, t, Math.max(n.len, Math.min(gap, 6)) * sd, lv); continue; }
-      lead(n.midi, t, n.len * sd, lv);
+      if (worm) { let gap = 64 - n.s + (line[0] ? line[0].s : 0); for (const m of line) if (m.s > n.s && m.s - n.s < gap) gap = m.s - n.s; lead(n.midi, t, Math.max(n.len, Math.min(gap, 6)) * sd, lv, leadVel); continue; }
+      lead(n.midi, t, n.len * sd, lv, leadVel);
       // Full sound: a harmony a third above, in the key, on the longer notes and through the
       // last bar of each phrase, so it lifts in the right places instead of all the time
-      if (song.tone === 'full' && !mine() && (n.len >= 3 || b4 === 3)) lead(harmonyAbove(n.midi), t, n.len * sd, lv, 0.45);
+      if (song.tone === 'full' && !mine() && (n.len >= 3 || b4 === 3 || (inHook && hookKind() === 'lifted'))) lead(harmonyAbove(n.midi), t, n.len * sd, lv, 0.45 * leadVel);
     }
   }
 }
@@ -480,10 +489,10 @@ const spanOf = s => stepDur() + (s % 2 ? -swingOffset() : swingOffset());
 // ------------------------------------------------------------------ signature sounds
 // What makes a style that style in two seconds. Slides, rolls, the cowbell lead, the upright and
 // the dust live with their instruments; the ones that are extra parts are played from here.
-function signature(id, bar, s, t, sd, you) {
-  const ch = chordFor(bar), b4 = bar % 4;
+function signature(id, bar, s, t, sd, you, part, open) {
+  const ch = chordFor(bar, part), b4 = bar % 4;
   if (id === 'jersey') {
-    if (song.bass || song.pat[0].some(Boolean)) { const q = squeakAt(bar); if (s === q) squeak(t, 1, false); if (s === q + 1) squeak(t, 0.8, true); }
+    if (song.bass || song.pat[0].some(Boolean)) { const q = squeakAt(bar); if (s === q) squeak(t, 1, false); if (s === q + 1) squeak(t, 0.8, true); if (open && s === (q + 8) % 16) squeak(t, 0.8, false); if (open && s === (q + 9) % 16) squeak(t, 0.65, true); }
     // your voice, stabbed on the off-beats, in the bars your phrase leaves open
     if (you && own.stab && !song.pads && !decksHook.on && !perf.on && b4 % 2 === 1 && s % 4 === 2 && hash(b4 * 16 + s, song.seed, 71) < 0.6) own.stab(ch.root + (s > 8 ? 7 : 0), t, Math.min(0.13, sd), s > 8 ? 1 : 0);
   } else if (id === 'soul') {
@@ -492,22 +501,24 @@ function signature(id, bar, s, t, sd, you) {
       // chipmunk soul: the phrase sped up and cut on the chord rhythm, behind the beat, in the bars it isn't being said
       if (!own.chip || song.pads || decksHook.on || b4 % 2 === 0) return;
       const comp = compFor(vibe()); comp.forEach(([cs, len, vel], i) => { if (cs === s) own.chip(t, (bar >> 1) * comp.length + i, len * sd * 0.92, vel); });
-    } else if (s === 0 && (b4 === 0 || chordFor(bar - 1).deg !== ch.deg)) stab(stabKind(), ch.keys.slice(0, 3), t, Math.min(0.9, sd * 5));
+    } else if (s === 0 && (open || b4 === 0 || chordFor(bar - 1, part).deg !== ch.deg)) stab(stabKind(), ch.keys.slice(0, 3), t, Math.min(0.9, sd * 5));
+    else if (open && s === 10) stab(stabKind(), ch.keys.slice(0, 3), t, sd * 2);
   } else if (id === 'afro') {
-    shaker(t, SHAKE[s % 4]);
+    shaker(t, SHAKE[s % 4] * (open ? 1.25 : 1));
+    if (open && s % 8 === 5) logDrum(t, ch.bassRound + 24, 0.55);
     const o = song.bass ? logAt(bar, s) : null; if (o !== null) logDrum(t, ch.bassRound + 12 + o, 1);
   } else if (id === 'hyphy') {
-    if (song.bass && slapAt(bar, s)) slap(t, ch.bass808 + 12, song.pat[6][s] ? 0.45 : 1);      // on top of a bass note it only adds the bite
+    if (song.bass && slapAt(bar, s, open)) slap(t, ch.bass808 + 12, song.pat[6][s] ? 0.45 : 1);      // on top of a bass note it only adds the bite
   } else if (id === 'jazzrap') {
-    if (RIDE[s]) ride(t, RIDE[s]);
+    if (RIDE[s]) ride(t, RIDE[s] * (open ? 1.35 : 1)); else if (open && s % 4 === 2) ride(t, 0.4);
   }
 }
 const SHAKE = [1, 0.38, 0.62, 0.45];
 const compFor = v => (song.vary ? (COMPS[v.id] || [v.comp])[Math.floor(song.seed / 7) % (COMPS[v.id] || [v.comp]).length] : v.comp);
 // one hit of a fill: a drum row, or one of the signature drums (which light the pad nearest them)
-function fillHit(row, t, vel, semis, bar) {
+function fillHit(row, t, vel, semis, bar, part) {
   if (typeof row === 'number') return tuned(row, t, vel, semis);
-  if (row === 'log') { emit('hit', 5, t, vel, false); logDrum(t, chordFor(bar).bassRound + 12 + semis, vel); }
+  if (row === 'log') { emit('hit', 5, t, vel, false); logDrum(t, chordFor(bar, part).bassRound + 12 + semis, vel); }
   else { emit('hit', 3, t, vel, false); row === 'ride' ? ride(t, vel) : shaker(t, vel); }
 }
 // a swell into the next bar: noise that grows and opens, cut dead on the line
@@ -564,6 +575,14 @@ function slap(t, midi, vel = 1) {
   for (const d of [-18, 18]) { const o = osc('sawtooth', f, t); o.detune.value = d; o.connect(gain(0.4)).connect(lp); o.start(t); o.stop(t + 0.14); }
   g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.62 * vel, t + 0.003); g.gain.setValueAtTime(0.62 * vel, t + 0.045); g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
   lp.connect(hp).connect(g).connect(N.bass);
+}
+// the hook's strings: one held chord above everything, slow in and slow out, dark enough to sit behind
+function strings(midis, t, dur) {
+  const lp = ctx.createBiquadFilter(), g = gain(0), level = 0.05;
+  lp.type = 'lowpass'; lp.frequency.value = 2300; lp.Q.value = 0.5;
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(level, t + Math.min(0.5, dur * 0.3)); g.gain.setValueAtTime(level, t + dur - 0.15); g.gain.linearRampToValueAtTime(0, t + dur + 0.3);
+  for (const m of midis) for (const d of [-8, 8]) { const o = osc('sawtooth', mtof(m), t); o.detune.value = d; o.connect(gain(0.5)).connect(lp); o.start(t); o.stop(t + dur + 0.35); }
+  lp.connect(g).connect(N.keys);
 }
 // Soul's stab on a chord change: warm strings, or a small muted horn section
 function stab(kind, midis, t, dur) {
@@ -959,7 +978,7 @@ const WORMS = {
 };
 const isWorm = type => !!WORMS[type];
 let wormV = null;
-function wormNote(type, midi, t, dur) {
+function wormNote(type, midi, t, dur, vel = 1) {
   const W = WORMS[type]; let m = midi + 24; while (m > 103) m -= 12;     // two octaves over the melody, the worm's register; folded down past a top G so it can't screech
   const f = mtof(m), cut = Math.min(9000, f * W.cut);
   if (wormV && (wormV.type !== type || wormV.dead < t)) { const w = wormV; wormV = null; w.g.gain.setTargetAtTime(0, Math.max(t, ctx.currentTime), 0.02); setTimeout(() => { for (const x of w.oscs) try { x.stop(); } catch {} }, Math.max(0, (t - ctx.currentTime) * 1000) + 400); }
@@ -977,15 +996,15 @@ function wormNote(type, midi, t, dur) {
   const w = wormV;
   // the wobble: nothing at first, then wide once the note has settled
   w.lg.gain.cancelScheduledValues(t); w.lg.gain.setTargetAtTime(0, t, 0.02); if (dur > W.late + 0.08) w.lg.gain.setTargetAtTime(W.depth, t + W.late, 0.12);
-  w.g.gain.cancelScheduledValues(t); w.g.gain.setTargetAtTime(W.level, t, 0.015); w.g.gain.setTargetAtTime(0, t + dur, 0.07);
+  w.g.gain.cancelScheduledValues(t); w.g.gain.setTargetAtTime(W.level * vel, t, 0.015); w.g.gain.setTargetAtTime(0, t + dur, 0.07);
   // the squiggle dives off the end of a phrase; a note that follows straight on cancels the dive
   if (W.fall) for (const o of w.tone) o.frequency.setTargetAtTime(f * Math.pow(2, W.fall / 1200), t + dur, 0.12);
   w.dead = t + dur + 0.35;
   clearTimeout(w.timer); w.timer = setTimeout(() => { if (wormV === w && ctx.currentTime > w.dead) { for (const x of w.oscs) try { x.stop(); } catch {} wormV = null; } }, (dur + 1) * 1000 + Math.max(0, (t - ctx.currentTime) * 1000));
 }
 function lead(midi, t, dur, type, vel = 1) {
-  if (mine()) return own.note(midi, t, dur + 0.05, 'lead');
-  if (isWorm(type)) { if (song.tone !== 'full') return whistleNote(midi, t, dur); if (vel < 1) return; return wormNote(type, midi, t, dur); }
+  if (mine()) return own.note(midi, t, dur + 0.05, 'lead', vel);
+  if (isWorm(type)) { if (song.tone !== 'full') return whistleNote(midi, t, dur); return wormNote(type, midi, t, dur, vel); }
   if (type === 'cowbell') return cowbellNote(midi + 12, t, vel);
   if (song.tone === 'full' && type !== 'keys') return fullLead(type, midi, t, dur, vel);
   if (type === 'bell') bell(midi + 12, t, 0.9);
@@ -1007,7 +1026,7 @@ export function setPerf({ on: isOn, heat, rapping }) {
   N.music.gain.setTargetAtTime(perf.on && perf.rapping ? 0.62 : 0.8, t, 0.2);
 }
 // each new sound on its own, so a test can set it against what was there before
-export const soundParts = { squeak, swell, logDrum, shaker, ride, slap, stab, cowbellNote, crash, chordNote, pad, lead };
+export const soundParts = { squeak, strings, swell, logDrum, shaker, ride, slap, stab, cowbellNote, crash, chordNote, pad, lead };
 export const levelOf = (() => { let buf = null; return () => {
   if (!ctx) return 0; if (!buf) buf = new Uint8Array(N.analyser.fftSize);
   N.analyser.getByteTimeDomainData(buf); let s = 0;

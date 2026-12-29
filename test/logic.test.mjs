@@ -305,3 +305,36 @@ console.log('ok');
   }
   assert.equal(S.fillAt(-1), null); console.log('ok fills');
 }
+
+// verse and hook: 16 bars then 8, new chords and a new line from the same seed, the verse as it was
+{
+  const S = await import('../public/js/song.js');
+  assert.deepEqual([-1, 0, 15, 16, 23, 24, 39, 40, 47, 48].map(n => { const x = S.sectionAt(n); return x.part + x.at; }), ['build-1', 'verse0', 'verse15', 'hook0', 'hook7', 'verse0', 'verse15', 'hook0', 'hook7', 'verse0']);
+  const clip = Array.from({ length: 16 }, (_, b) => S.sectionAt(S.songBar(b, true)).part);
+  assert.deepEqual(clip, [...Array(8).fill('verse'), ...Array(8).fill('hook')], 'a clip is eight of verse, eight of hook');
+  assert.ok(S.fillAt(S.songBar(7, true)).turn && S.fillAt(S.songBar(15, true)).turn, 'with full fills into the hook and into the tag');
+  const kinds = new Set(), layers = new Set();
+  for (const v of S.VIBES) for (let k = 0; k <= 40; k++) {
+    if (k) S.pickVibe(v.id, () => k / 41); else S.loadVibe(v.id); S.song.tone = 'full';
+    const pat = JSON.stringify(S.song.pat), verse = JSON.stringify([S.melody(), [0, 1, 2, 3].map(b => S.chordFor(b))]), get = () => JSON.stringify([S.hookKind(), S.hookLayer(), S.hookMelody(), [0, 1, 2, 3].map(b => S.chordFor(b, 'hook'))]), a = get();
+    kinds.add(S.hookKind()); layers.add(S.hookLayer());
+    const vb = S.vibe(), sc = S.SCALES[vb.scale], hm = S.hookMelody(); assert.ok(hm.length >= 2); assert.notEqual(JSON.stringify(hm), JSON.stringify(S.melody()), v.id + ': another line');
+    for (const n of hm) assert.ok(n.midi > 40 && n.midi < 100 && n.s >= 0 && n.s < 64 && sc.includes((((n.midi - vb.key - S.song.key) % 12) + 12) % 12), `${v.id} ${n.midi} in key`);
+    assert.notEqual(S.chordFor(0, 'hook').deg, S.chordFor(0).deg, v.id + ': the hook starts from another chord');
+    assert.deepEqual([0, 1, 2, 3].map(b => S.chordFor(b, 'hook').deg).sort(), [0, 1, 2, 3].map(b => S.chordFor(b).deg).sort(), 'the same progression');
+    assert.equal(JSON.stringify([S.melody(), [0, 1, 2, 3].map(b => S.chordFor(b))]), verse, 'the verse is untouched'); assert.equal(JSON.stringify(S.song.pat), pat);
+    const link = S.encodeSong(); S.loadVibe('jersey'); S.decodeSong(link); assert.equal(get(), a, v.id + ': a link plays the same hook');
+  }
+  assert.equal(kinds.size, 2); assert.equal(layers.size, 3); console.log('ok hook');
+}
+
+// beats that already exist: verse melodies, chords and bass for a spread of seeds, taken before any of this
+{
+  const S = await import('../public/js/song.js'); let h = 0;
+  for (const v of S.VIBES) for (const seed of [1, 77, 1234, 20011, 46655]) for (const vary of [false, true]) {
+    S.loadVibe(v.id); S.song.seed = seed; S.song.vary = vary; S.song.walk = false; S.song.key = 0;
+    const x = JSON.stringify([S.song.pat, S.melody(), [0, 1, 2, 3].map(b => [S.chordFor(b), Array.from({ length: 16 }, (_, s) => S.bassStep(b, s, true))])]);
+    for (let i = 0; i < x.length; i++) h = (Math.imul(h, 31) + x.charCodeAt(i)) | 0;
+  }
+  assert.equal(h, -1535153442, 'fingerprint ' + h); console.log('ok same notes');
+}

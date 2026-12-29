@@ -41,7 +41,8 @@ export function startClip({ out, phrase, heard, line, pads, onTick, onDone }) {
     tl.t2 = tl.t1 + bar;
   }
   // 3. the drop: sixteen bars, because rappers count in 16s (long enough that people can take the
-  // audio on Instagram and rap on it). Stop ends it sooner, on the next bar line.
+  // audio on Instagram and rap on it): eight of verse into eight of hook, so there's a lift in the
+  // middle and it ends on the hook. Stop ends it sooner, on the next bar line.
   const bars = Math.max(2, Math.min(16, Math.floor((MAX_SECS - (tl.t2 - t0) - TAG) / bar)));
   tl.tEnd = tl.t2 + bars * bar; tl.tStop = tl.tEnd + TAG;
   if (!startClipScene(out, { phrase: hasVoice ? phrase : '', heard, line, pads, tl })) return false;

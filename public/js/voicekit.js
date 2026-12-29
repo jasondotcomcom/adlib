@@ -314,13 +314,13 @@ function talkSet() {
   return talk;
 }
 let talkAt = 0;
-function talkNote(midi, t, dur) {
+function talkNote(midi, t, dur, vel = 1) {
   const set = talkSet(); if (!set || !set.length) return false;
   const syl = set[talkAt++ % set.length], ctx = getCtx(), len = Math.min(Math.max(dur, 0.12), syl.dur, 0.5);
   // the synth: two saws a little apart, rich in harmonics for the filters to carve
   const mixG = ctx.createGain(); mixG.gain.value = 0.5; const oscs = [];
   for (const d of [-6, 6]) { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = mtof(midi); o.detune.value = d; o.connect(mixG); oscs.push(o); }
-  const out = ctx.createGain(); out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(0.9, t + 0.01); out.gain.setValueAtTime(0.9, t + len - 0.03); out.gain.linearRampToValueAtTime(0, t + len);
+  const out = ctx.createGain(); out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(0.9 * vel, t + 0.01); out.gain.setValueAtTime(0.9 * vel, t + len - 0.03); out.gain.linearRampToValueAtTime(0, t + len);
   BANDS.forEach((fc, b) => {
     const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = fc; f.Q.value = 5;
     const g = ctx.createGain(), env = syl.envs[b], n = Math.max(2, Math.round(env.length * len / syl.dur));
@@ -333,7 +333,7 @@ function talkNote(midi, t, dur) {
   return true;
 }
 
-function syllableNote(midi, t, dur) {
+function syllableNote(midi, t, dur, vel = 1) {
   const set = chopBufs(); if (!set || !set.length) return false;
   const k = chopAt++ % set.length, buf = set[k], ctx = getCtx(); light(k, t, 'adlib');
   const home = 12 * Math.log2(voice.f0 / 440) + 69; while (midi > home + 9) midi -= 12; while (midi < home - 4) midi += 12;
@@ -341,13 +341,13 @@ function syllableNote(midi, t, dur) {
   src.buffer = buf; src.playbackRate.value = Math.max(0.5, Math.min(1.8, mtof(midi) / voice.f0));
   f.type = 'bandpass'; f.frequency.value = 1100; f.Q.value = 0.5;
   const len = Math.min(dur, buf.duration / src.playbackRate.value, 0.3);
-  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.42, t + 0.004);
-  g.gain.setValueAtTime(0.42, t + len * 0.7); g.gain.linearRampToValueAtTime(0, t + len);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.42 * vel, t + 0.004);
+  g.gain.setValueAtTime(0.42 * vel, t + len * 0.7); g.gain.linearRampToValueAtTime(0, t + len);
   src.connect(f).connect(g).connect(N.lead); src.start(t); src.stop(t + len + 0.02);
   return true;
 }
 
-export function voiceNote(midi, t, dur, role) {
+export function voiceNote(midi, t, dur, role, vel = 1) {
   // The voice melody: keep the note within an octave of the voice's own pitch, so it's never
   // sped up into chipmunk range (it used to run 3-4x fast, which is what screeched)
   if (role === 'lead' && voice.f0) { const home = 12 * Math.log2(voice.f0 / 440) + 69; while (midi > home + 10) midi -= 12; while (midi < home - 5) midi += 12; }
@@ -357,12 +357,12 @@ export function voiceNote(midi, t, dur, role) {
   if (role === 'lead' && PSOLA_LEAD && voice.pitched && voice.loop) return voiceLead(midi, t, dur);
   // how the melody uses your phrase: chopped syllables, the talkbox, or the vowel held (the original)
   const vox = TALKBOX ? 'talk' : song.vox;
-  if (role === 'lead' && vox === 'talk' && voice.pitched && talkNote(midi, t, dur)) return;
-  if (role === 'lead' && vox === 'chops' && voice.pitched && syllableNote(midi, t, dur)) return;   // grain lead only with ?psolalead
+  if (role === 'lead' && vox === 'talk' && voice.pitched && talkNote(midi, t, dur, vel)) return;
+  if (role === 'lead' && vox === 'chops' && voice.pitched && syllableNote(midi, t, dur, vel)) return;   // grain lead only with ?psolalead
   const ctx = getCtx(), src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
   src.buffer = voice.bufs.vowel; src.playbackRate.value = Math.max(0.2, Math.min(4, mtof(midi) / voice.f0));
   src.loop = true; src.loopStart = voice.loop[0]; src.loopEnd = voice.loop[1];
-  const bass = role === 'bass', level = bass ? 0.95 : 0.3;
+  const bass = role === 'bass', level = bass ? 0.95 : 0.3 * vel;
   f.type = bass ? 'lowpass' : 'bandpass'; f.frequency.value = bass ? 520 : 900; f.Q.value = bass ? 0.7 : 0.45;   // the melody: no rumble, no hiss
   g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(level, t + 0.006);
   g.gain.setTargetAtTime(0, t + Math.max(0.06, dur * (bass ? 0.8 : 0.9)), bass ? 0.05 : 0.07);
