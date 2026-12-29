@@ -783,15 +783,15 @@ function whistleNote(midi, t, dur) {
 // Three of them: the classic (thin, nasal, lazy), the whine (higher, cleaner, held) and the
 // squiggle (quick, with a dive off the end of a phrase).
 const WORMS = {
-  worm:     { waves: [['sawtooth', 0, 0.5], ['square', 6, 0.28]], cut: 2.4, q: 5, glide: 0.055, scoop: -200, vib: 5.2, depth: 30, late: 0.22, level: 0.085, fall: 0 },
-  whine:    { waves: [['sine', 0, 0.7], ['triangle', 4, 0.3], ['sawtooth', -3, 0.07]], cut: 4, q: 1, glide: 0.04, scoop: -100, vib: 5.8, depth: 20, late: 0.3, level: 0.12, fall: 0 },
-  squiggle: { waves: [['square', 0, 0.4], ['sawtooth', 9, 0.2]], cut: 2, q: 7, glide: 0.022, scoop: -500, vib: 6.6, depth: 42, late: 0.12, level: 0.075, fall: -1200 },
+  worm:     { waves: [['sawtooth', 0, 0.5], ['square', 6, 0.28]], cut: 2.4, q: 5, glide: 0.055, scoop: -200, vib: 5.2, depth: 30, late: 0.22, level: 0.062, fall: 0 },
+  whine:    { waves: [['sine', 0, 0.7], ['triangle', 4, 0.3], ['sawtooth', -3, 0.07]], cut: 4, q: 1, glide: 0.04, scoop: -100, vib: 5.8, depth: 20, late: 0.3, level: 0.09, fall: 0 },
+  squiggle: { waves: [['square', 0, 0.4], ['sawtooth', 9, 0.2]], cut: 2, q: 7, glide: 0.022, scoop: -500, vib: 6.6, depth: 42, late: 0.12, level: 0.055, fall: -1200 },
 };
 const isWorm = type => !!WORMS[type];
 let wormV = null;
 function wormNote(type, midi, t, dur) {
-  const W = WORMS[type]; let m = midi + 12; while (m > 96) m -= 12;      // never above a high C: past that it screeches
-  const f = mtof(m), cut = Math.min(7000, f * W.cut);
+  const W = WORMS[type]; let m = midi + 24; while (m > 103) m -= 12;     // two octaves over the melody, the worm's register; folded down past a top G so it can't screech
+  const f = mtof(m), cut = Math.min(9000, f * W.cut);
   if (wormV && (wormV.type !== type || wormV.dead < t)) { const w = wormV; wormV = null; w.g.gain.setTargetAtTime(0, Math.max(t, ctx.currentTime), 0.02); setTimeout(() => { for (const x of w.oscs) try { x.stop(); } catch {} }, Math.max(0, (t - ctx.currentTime) * 1000) + 400); }
   if (!wormV) {
     const lp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter(), g = gain(0), lfo = ctx.createOscillator(), lg = gain(0), oscs = [lfo];
