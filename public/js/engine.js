@@ -428,11 +428,14 @@ function scheduleStep(abs, time) {
   // ---- lead (4-bar line)
   if (song.lead && leadIn && !bare) {
     const at = b4 * STEPS + s;
-    for (const n of melody()) if (n.s === at) {
-      lead(n.midi, t, n.len * sd, leadVoice());
+    const lv = leadVoice(), worm = isWorm(lv) && song.tone === 'full' && !mine(), line = melody();
+    for (const n of line) if (n.s === at) {
+      // a worm is one voice that slides: hold each note until the next one (up to six 16ths) so there is something to slide from
+      if (worm) { let gap = 64 - n.s + (line[0] ? line[0].s : 0); for (const m of line) if (m.s > n.s && m.s - n.s < gap) gap = m.s - n.s; lead(n.midi, t, Math.max(n.len, Math.min(gap, 6)) * sd, lv); continue; }
+      lead(n.midi, t, n.len * sd, lv);
       // Full sound: a harmony a third above, in the key, on the longer notes and through the
       // last bar of each phrase, so it lifts in the right places instead of all the time
-      if (song.tone === 'full' && !mine() && (n.len >= 3 || b4 === 3)) lead(harmonyAbove(n.midi), t, n.len * sd, leadVoice(), 0.45);
+      if (song.tone === 'full' && !mine() && (n.len >= 3 || b4 === 3)) lead(harmonyAbove(n.midi), t, n.len * sd, lv, 0.45);
     }
   }
 }
@@ -774,8 +777,45 @@ function whistleNote(midi, t, dur) {
   // retire the oscillator once it has been quiet for a while
   clearTimeout(w.timer); w.timer = setTimeout(() => { if (whistle === w && ctx.currentTime > w.dead) { try { w.o.stop(); w.lfo.stop(); } catch {} whistle = null; } }, (dur + 1.2) * 1000 + Math.max(0, (t - ctx.currentTime) * 1000));
 }
+// ------------------------------------------------------------------ the worm
+// The g-funk lead, after the Ohio Players' "Funky Worm": one high voice that never restarts. It
+// slides from note to note, scoops up into a phrase from below, and its wobble comes in late and wide.
+// Three of them: the classic (thin, nasal, lazy), the whine (higher, cleaner, held) and the
+// squiggle (quick, with a dive off the end of a phrase).
+const WORMS = {
+  worm:     { waves: [['sawtooth', 0, 0.5], ['square', 6, 0.28]], cut: 2.4, q: 5, glide: 0.055, scoop: -200, vib: 5.2, depth: 30, late: 0.22, level: 0.085, fall: 0 },
+  whine:    { waves: [['sine', 0, 0.7], ['triangle', 4, 0.3], ['sawtooth', -3, 0.07]], cut: 4, q: 1, glide: 0.04, scoop: -100, vib: 5.8, depth: 20, late: 0.3, level: 0.12, fall: 0 },
+  squiggle: { waves: [['square', 0, 0.4], ['sawtooth', 9, 0.2]], cut: 2, q: 7, glide: 0.022, scoop: -500, vib: 6.6, depth: 42, late: 0.12, level: 0.075, fall: -1200 },
+};
+const isWorm = type => !!WORMS[type];
+let wormV = null;
+function wormNote(type, midi, t, dur) {
+  const W = WORMS[type]; let m = midi + 12; while (m > 96) m -= 12;      // never above a high C: past that it screeches
+  const f = mtof(m), cut = Math.min(7000, f * W.cut);
+  if (wormV && (wormV.type !== type || wormV.dead < t)) { const w = wormV; wormV = null; w.g.gain.setTargetAtTime(0, Math.max(t, ctx.currentTime), 0.02); setTimeout(() => { for (const x of w.oscs) try { x.stop(); } catch {} }, Math.max(0, (t - ctx.currentTime) * 1000) + 400); }
+  if (!wormV) {
+    const lp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter(), g = gain(0), lfo = ctx.createOscillator(), lg = gain(0), oscs = [lfo];
+    lp.type = 'lowpass'; lp.Q.value = W.q; lp.frequency.setValueAtTime(cut, t); hp.type = 'highpass'; hp.frequency.value = 350;
+    for (const [wave, det, lvl] of W.waves) { const o = ctx.createOscillator(); o.type = wave; o.detune.value = det; o.frequency.setValueAtTime(f * Math.pow(2, W.scoop / 1200), t); o.frequency.setTargetAtTime(f, t, 0.03); lg.connect(o.detune); o.connect(gain(lvl)).connect(lp); o.start(t); oscs.push(o); }
+    lfo.frequency.value = W.vib; lfo.connect(lg); lfo.start(t);
+    lp.connect(hp).connect(g).connect(N.lead);
+    wormV = { type, oscs, tone: oscs.slice(1), lp, g, lg, dead: 0 };
+  } else {
+    for (const o of wormV.tone) { o.frequency.cancelScheduledValues(t); o.frequency.setTargetAtTime(f, t, W.glide); }     // the slide
+    wormV.lp.frequency.cancelScheduledValues(t); wormV.lp.frequency.setTargetAtTime(cut, t, W.glide);
+  }
+  const w = wormV;
+  // the wobble: nothing at first, then wide once the note has settled
+  w.lg.gain.cancelScheduledValues(t); w.lg.gain.setTargetAtTime(0, t, 0.02); if (dur > W.late + 0.08) w.lg.gain.setTargetAtTime(W.depth, t + W.late, 0.12);
+  w.g.gain.cancelScheduledValues(t); w.g.gain.setTargetAtTime(W.level, t, 0.015); w.g.gain.setTargetAtTime(0, t + dur, 0.07);
+  // the squiggle dives off the end of a phrase; a note that follows straight on cancels the dive
+  if (W.fall) for (const o of w.tone) o.frequency.setTargetAtTime(f * Math.pow(2, W.fall / 1200), t + dur, 0.12);
+  w.dead = t + dur + 0.35;
+  clearTimeout(w.timer); w.timer = setTimeout(() => { if (wormV === w && ctx.currentTime > w.dead) { for (const x of w.oscs) try { x.stop(); } catch {} wormV = null; } }, (dur + 1) * 1000 + Math.max(0, (t - ctx.currentTime) * 1000));
+}
 function lead(midi, t, dur, type, vel = 1) {
   if (mine()) return own.note(midi, t, dur + 0.05, 'lead');
+  if (isWorm(type)) { if (song.tone !== 'full') return whistleNote(midi, t, dur); if (vel < 1) return; return wormNote(type, midi, t, dur); }
   if (song.tone === 'full' && type !== 'keys') return fullLead(type, midi, t, dur, vel);
   if (type === 'bell') bell(midi + 12, t, 0.9);
   else if (type === 'whistle') whistleNote(midi, t, dur);
