@@ -2,7 +2,7 @@
 import { song, vibe, VIBES, KITS, ROWS, ROW_LABELS, STEPS, loadVibe, pickVibe, diceRow, diceAll, rollBeat, newMelody, encodeSong, decodeSong, shownBpm, chordFor, beatFromVoice } from './song.js';
 import * as engine from './engine.js';
 import { ears, startEars, stopEars, slice, micRate } from './ears.js';
-import { voice, buildVoice, voiceDrum, voiceNote, voiceTag, voiceChop, voiceRiser, rollSay, packTake, unpack, toWav, fromWav, TAKE_RATE, playPad } from './voicekit.js';
+import { voice, buildVoice, voiceDrum, voiceNote, voiceTag, voiceChop, voiceRiser, voiceStab, voiceChip, rollSay, packTake, unpack, toWav, fromWav, TAKE_RATE, playPad } from './voicekit.js';
 import { words, startWords, stopWords, onWord, feed } from './words.js';
 import { hype, startHype, stopHype, setMode } from './hype.js';
 import { initStage, setPerforming } from './stage.js';
@@ -163,7 +163,7 @@ function wireControls() {
     b.addEventListener('click', async () => { await wake(); song.kit = k; engine.applyKit(); if (k === 'you') engine.restartArc(); render(); saveHash(); });
     $('kit').appendChild(b);
   }
-  for (const b of $('tone').children) b.addEventListener('click', () => { song.tone = b.dataset.tone; render(); saveHash(); });
+  for (const b of $('tone').children) b.addEventListener('click', () => { song.tone = b.dataset.tone; engine.applyKit(); render(); saveHash(); });
   for (const b of $('vox').children) b.addEventListener('click', () => { song.vox = b.dataset.vox; render(); });
   $('bassBtn').addEventListener('click', () => { song.bass = !song.bass; render(); saveHash(); });
   $('keysBtn').addEventListener('click', () => { song.keys = !song.keys; render(); saveHash(); });
@@ -422,7 +422,7 @@ function boot() {
     incoming = fetch('/api/voice?id=' + vm[1]).then(r => (r.ok ? r.arrayBuffer() : null)).then(b => { const pcm = b && fromWav(b); return pcm ? { id: vm[1], pcm } : null; }).catch(() => null);
     $('sayLine').textContent = 'this beat is made of a voice. hit play.';
   }
-  engine.setOwnKit({ ready: () => voice.ready, drum: voiceDrum, note: voiceNote, tag: voiceTag, chop: voiceChop, riser: voiceRiser, pad: playPad });
+  engine.setOwnKit({ ready: () => voice.ready, drum: voiceDrum, note: voiceNote, tag: voiceTag, chop: voiceChop, riser: voiceRiser, pad: playPad, stab: voiceStab, chip: voiceChip });
   buildVibes(); buildGrid(); buildTape(); wireControls(); initToy({ wake, changed: why => { if (why === 'play') syncPlay(); else { render(); saveHash(); } } }); render(); initStage(); playhead(); debugLoop(); watchBeats();
   if (new URLSearchParams(location.search).has('debug')) $('debug').hidden = false;
   // /testdj?mix: switches for each mix stage, so Jason can hear what each one does

@@ -96,11 +96,12 @@ export const CHORD_SETS = {
 export const LEAD_SETS = {
   lofi: ['pluck', 'bell'], soul: ['whistle', 'horn', 'pluck'], boombap: ['pluck', 'horn', 'bell', 'whistle'], gfunk: ['worm', 'whine', 'squiggle'],
   afro: ['pluck', 'bell'], trap: ['bell', 'pluck'], drill: ['bell', 'whistle'], jersey: ['pluck', 'bell'],
-  hyphy: ['pluck', 'whistle'], jazzrap: ['horn', 'pluck'], phonk: ['bell', 'pluck'],
+  hyphy: ['pluck', 'whistle'], jazzrap: ['horn', 'pluck'], phonk: ['cowbell'],
 };
+const FULL_LEAD = { phonk: 'cowbell' };                      // on Full, Phonk's melody is always the cowbell
 const pickFrom = (sets, id, fallback, salt) => { const l = sets[id]; return song.vary && l ? l[Math.floor(song.seed / salt) % l.length] : fallback; };
 export const chordInstrument = () => { const v = vibe(); return song.tone !== 'full' ? 'piano' : pickFrom(CHORD_SETS, v.id, v.chords || 'piano', 11); };
-export const leadVoice = () => { const v = vibe(); return song.tone !== 'full' ? v.lead : pickFrom(LEAD_SETS, v.id, v.lead, 13); };
+export const leadVoice = () => { const v = vibe(); return song.tone !== 'full' ? v.lead : pickFrom(LEAD_SETS, v.id, FULL_LEAD[v.id] || v.lead, 13); };
 
 // Picking a style by hand: its own drums, but a fresh take on the chords, build and melody
 export function pickVibe(id, r = Math.random) { loadVibe(id); song.seed = 1 + Math.floor(r() * 46655); song.vary = true; melodyCache = null; }
@@ -170,9 +171,12 @@ const PROGS = {
   jazzrap: [[1, 4, 0, 0], [1, 4, 0, 5], [0, 5, 1, 4], [2, 5, 1, 4]],
   phonk: [[0, 0, 5, 6], [0, 1, 0, 5], [0, 5, 6, 5], [0, 6, 0, 1]],
 };
-export function chordFor(bar) {
+// In the hook the same progression starts from a different chord: the seed picks where, among the
+// starts that aren't the verse's first chord.
+export function chordFor(bar, part = 'verse') {
   const v = vibe(), sc = SCALES[v.scale], root = v.key + song.key;
   const prog = song.vary ? (PROGS[v.id] || [v.prog])[song.seed % (PROGS[v.id] || [v.prog]).length] : v.prog;
+  if (part === 'hook') { const lifts = [1, 2, 3].filter(k => prog[k] !== prog[0]); if (lifts.length) bar += lifts[Math.floor(hash(song.seed, 91, 3) * lifts.length)]; }
   const deg = prog[((bar % 4) + 4) % 4];
   const tone = k => { const d = deg + k; return root + sc[d % 7] + 12 * Math.floor(d / 7); };
   const r = tone(0);
@@ -192,17 +196,118 @@ export function chordFor(bar) {
 // the root with the odd fifth (or octave on an 808). A walking line, which New melody turns
 // on, moves through tones that fit the chord: root on the one, chord tones on the beats,
 // and passing scale steps on the weak sixteenths. Seeded, so a link plays the same line.
-export function bassStep(bar, s, is808) {
+export function bassStep(bar, s, is808, part = 'verse') {
   const h = hash(((bar % 4) + 4) % 4, s, song.seed + 11);
   if (!song.walk) return s % 4 !== 0 && h < 0.22 ? (is808 ? 12 : 7) : 0;
   if (s === 0) return 0;
-  const v = vibe(), sc = SCALES[v.scale], root = v.key + song.key, deg = chordFor(bar).deg;
+  const v = vibe(), sc = SCALES[v.scale], root = v.key + song.key, deg = chordFor(bar, part).deg;
   const tone = k => { const d = deg + k; return root + sc[((d % 7) + 7) % 7] + 12 * Math.floor(d / 7); };
   const r = tone(0), off = k => tone(k) - r;
   const strong = [0, 0, off(4), 12, off(2), off(6)];          // root, fifth, octave, third, seventh
   const pass = [off(1), off(3), off(-1) + 12, off(5)];          // steps between them
   const pool = s % 2 ? pass.concat(strong) : strong;
   return pool[Math.floor(hash(bar % 4, s, song.seed + 29) * pool.length)];
+}
+
+// ---------- signature sounds: where each style's own sound lands ----------
+// Every choice here comes from the seed, so a link always plays the same thing. None of it
+// touches song.pat: the engine plays these around the pattern. Bars loop every four or eight.
+const loop = (bar, n) => ((bar % n) + n) % n;
+const lastHit = row => { for (let s = STEPS - 1; s >= 0; s--) if (row[s]) return s; return -1; };
+// The 808 slides: into a note from the one before, mostly the last note of a phrase; in Drill
+// the last note of every two bars also slides up as it goes.
+const SLIDES = { trap: [0.22, 0.85], drill: [0.45, 0.5], phonk: [0.25, 0.7] };      // [any note, the phrase's last note]
+export function bassMove(bar, s) {
+  const p = SLIDES[song.vibe]; if (!p || !song.pat[6][s]) return null;
+  const b = loop(bar, 4), end = b % 2 === 1 && s === lastHit(song.pat[6]);
+  const into = s > 0 && hash(b * 16 + s, song.seed, 41) < p[end ? 1 : 0];
+  const up = end && song.vibe === 'drill' ? (hash(b, song.seed, 43) < 0.7 ? 12 : 7) : 0;
+  return into || up ? { into, up } : null;
+}
+// A hat roll that changes speed: two 16ths, then 32nds or triplets, getting louder, sometimes
+// falling in pitch. At most one a bar. Returns [step, how loud, semitones] with steps in between.
+export function hatRollAt(bar, open) {
+  const base = { trap: 0.6, drill: 0.4 }[song.vibe], chance = open ? 1 : base; if (!base || !song.pat[3].some(Boolean)) return null;
+  const b = loop(bar, 8), h = k => hash(b, song.seed, k); if (h(51) >= chance) return null;
+  const from = [2, 4, 8, 10, 12][Math.floor(h(52) * 5)], per = song.vibe === 'drill' || h(53) < 0.45 ? 3 : 2, fall = h(54) < 0.35 ? -1 : 0, hits = [];
+  for (let k = 0; k < 4; k++) for (let j = 0; j < (k < 2 ? 1 : per); j++) hits.push(from + k + j / (k < 2 ? 1 : per));
+  return { from, to: from + 4, hits: hits.map((x, i) => [x, 0.3 + (0.5 * i) / (hits.length - 1), fall * i]) };
+}
+// Steps for the sounds that answer the pattern: the Jersey squeak (two steps with no kick, right
+// after one), the Afrobeats log drum and the Hyphy slap (off the beat, clear of the bass).
+export function squeakAt(bar) {
+  const k = song.pat[0], ok = []; for (let s = 1; s < 15; s++) if (k[s - 1] && !k[s] && !k[s + 1]) ok.push(s);
+  return (ok.length ? ok : [6])[Math.floor(hash(loop(bar, 2), song.seed, 61) * Math.max(1, ok.length))];
+}
+const LOGS = [[3, 6, 11, 14], [2, 5, 10, 13], [3, 7, 10, 14], [2, 7, 11, 13]];
+export function logAt(bar, s) {                          // semitones above the chord's root, or null
+  const line = LOGS[Math.floor(hash(song.seed, 63, 1) * LOGS.length)]; if (!line.includes(s) || song.pat[6][s]) return null;
+  const h = hash(loop(bar, 4) * 16 + s, song.seed, 64); return h < 0.15 ? null : h < 0.6 ? 0 : h < 0.85 ? 7 : 12;
+}
+export function slapAt(bar, s, open) {
+  if (s % 4 !== 2) return false; if (open) return true;
+  const free = [2, 6, 10, 14].filter(x => !song.pat[6][x]), pool = free.length > 1 ? free : [2, 6, 10, 14];
+  const at = Math.floor(hash(loop(bar, 2), song.seed, 66) * pool.length); return s === pool[at] || s === pool[(at + 2) % pool.length];
+}
+export const RIDE = { 0: 0.8, 4: 1, 7: 0.55, 8: 0.8, 12: 1, 15: 0.55 };   // ding, ding-a, ding, ding-a: the swung 16th falls just before the beat
+export const stabKind = () => (hash(song.seed, 68, 1) < 0.5 ? 'strings' : 'horn');
+
+// ---------- feel ----------
+// How loose each style plays: the most a hat or ghost note drifts, in milliseconds either way,
+// and how much its loudness wanders. Kicks, claps and the main snare never drift.
+const FEEL = { lofi: [8, 0.2], boombap: [7, 0.18], soul: [5, 0.15], jazzrap: [5, 0.16], gfunk: [4, 0.13], afro: [3, 0.12], hyphy: [3, 0.11], phonk: [2, 0.09], jersey: [1.5, 0.08], trap: [0.8, 0.06], drill: [0.8, 0.05] };
+export function feel(bar, s, row) {
+  if (row === 0 || row === 2 || (row === 1 && vibe().pat[1][s])) return { late: 0, vel: 1 };
+  const [ms, wander] = FEEL[song.vibe] || [3, 0.1], k = loop(bar, 8) * 16 + s;
+  return { late: (hash(k, row + 101, song.seed) - 0.5) * 2 * ms / 1000, vel: 1 + (hash(k, row + 111, song.seed) - 0.5) * 2 * wander };
+}
+
+// ---------- fills ----------
+// Something small every fourth bar and something bigger every eighth, laid over the pattern and
+// never written into it. A hit is [step, row, how loud, semitones]; steps can fall in between.
+// Rows are the drum rows, plus three of the signature drums by name.
+const run = (from, to, per, row, v0, v1, fall = 0) => { const out = [], n = (to - from) * per; for (let i = 0; i < n; i++) out.push([from + i / per, row, v0 + ((v1 - v0) * i) / Math.max(1, n - 1), fall * i]); return out; };
+const flam = (s, row, v, semis = 0) => [[s - 0.18, row, v * 0.45, semis], [s, row, v, semis]];
+const FILLS = {
+  // small: the last two to four 16ths
+  hats: run(14, 16, 2, 3, 0.35, 0.7), hatTrip: run(14, 16, 3, 3, 0.3, 0.7), hatFall: run(13, 16, 2, 3, 0.65, 0.35, -1),
+  snTrip: [[14, 1, 0.4, 0], [14.67, 1, 0.55, 0], [15.33, 1, 0.7, 0]], snStut: [[13, 1, 0.3, 0], [14, 1, 0.45, 0], [15, 1, 0.65, 0]],
+  kickStut: [[14, 0, 0.75, 0], [15, 0, 0.6, 0]], kickRoll: [[14, 0, 0.5, 0], [14.5, 0, 0.45, 0], [15, 0, 0.5, 0], [15.5, 0, 0.6, 0]],
+  open: [[14, 4, 0.75, 0]], tom: [...flam(14, 1, 0.6, -7), [15, 1, 0.5, -10]], flam: flam(15, 1, 0.65),
+  rims: [[13, 5, 0.6, 0], [14, 5, 0.8, 0], [15, 5, 0.6, 0]], shake: run(14, 16, 2, 'shaker', 0.5, 1), logs: [[13, 'log', 0.7, 7], [14, 'log', 0.8, 5], [15, 'log', 0.9, 0]],
+  rideSn: [[13, 'ride', 0.6, 0], [14, 'ride', 0.9, 0], [14, 1, 0.3, 0], [15, 1, 0.5, 0]],
+  // bigger: up to the whole second half of the bar
+  snRoll: [...run(8, 12, 0.5, 1, 0.3, 0.4), ...run(12, 14, 1, 1, 0.45, 0.55), ...run(14, 16, 2, 1, 0.55, 0.85)],
+  snTrips: run(12, 16, 1.5, 1, 0.35, 0.85), hatStorm: [...run(10, 12, 2, 3, 0.35, 0.5), ...run(12, 16, 3, 3, 0.4, 0.75, -0.5), [12, 1, 0.6, 0], [15, 1, 0.7, 0]],
+  stutter: [[10, 0, 0.7, 0], [11, 0, 0.55, 0], [13, 1, 0.45, 0], [14, 0, 0.7, 0], [14.5, 0, 0.55, 0], [15, 1, 0.8, 0]],
+  toms: [[8, 1, 0.55, -3], [9, 1, 0.45, -3], [10, 1, 0.55, -6], [11, 1, 0.5, -6], [12, 1, 0.65, -9], [13, 1, 0.55, -9], [14, 0, 0.8, 0], ...flam(15, 1, 0.8)],
+  kicks: [...run(8, 12, 0.5, 0, 0.5, 0.5), ...run(12, 14, 1, 0, 0.5, 0.5), ...run(14, 16, 2, 0, 0.42, 0.6)], kickTrips: [...run(8, 16, 0.75, 0, 0.45, 0.62), [15, 2, 0.6, 0]],
+  rideRoll: [[10, 'ride', 0.7, 0], [12, 'ride', 0.8, 0], [12.67, 1, 0.35, 0], [13.33, 1, 0.45, 0], [14, 'ride', 1, 0], [14.67, 1, 0.6, 0], [15.33, 1, 0.75, 0]],
+  logRun: [[8, 'log', 0.8, 12], [9.33, 'log', 0.8, 7], [10.67, 'log', 0.8, 5], [12, 'log', 0.9, 7], [13, 'log', 0.8, 5], [14, 'log', 0.9, 0], ...run(12, 16, 2, 'shaker', 0.4, 1), [15, 5, 0.8, 0]],
+  clave: [[8, 5, 0.7, 0], [11, 5, 0.8, 0], [13, 5, 0.7, 0], [14, 1, 0.5, 0], [15, 1, 0.75, 0], ...run(14, 16, 2, 'shaker', 0.5, 1)],
+};
+// what each style reaches for: small ones, full fills, and the breathers in between
+const VOCAB = {
+  lofi: [['kickStut', 'open', 'flam', 'tom'], ['stutter', 'toms'], ['drop', 'swell']], soul: [['tom', 'open', 'snStut', 'flam'], ['toms', 'snRoll'], ['swell', 'drop']],
+  boombap: [['kickStut', 'snStut', 'flam', 'open'], ['stutter', 'toms', 'snRoll'], ['drop', 'swell']], gfunk: [['open', 'tom', 'rims'], ['toms', 'snRoll'], ['swell', 'drop']],
+  afro: [['shake', 'logs', 'rims'], ['logRun', 'clave'], ['drop', 'swell']], trap: [['hats', 'hatTrip', 'snTrip', 'hatFall'], ['hatStorm', 'snRoll', 'snTrips'], ['drop', 'swell']],
+  drill: [['hatTrip', 'snTrip', 'hatFall'], ['snTrips', 'hatStorm'], ['swell', 'drop']], jersey: [['kickRoll', 'kickStut', 'open'], ['kicks', 'kickTrips'], ['drop', 'swell']],
+  hyphy: [['rims', 'kickRoll', 'snStut'], ['stutter', 'snRoll', 'kicks'], ['drop', 'swell']], jazzrap: [['rideSn', 'snTrip', 'flam'], ['rideRoll', 'toms'], ['swell', 'drop']],
+  phonk: [['hats', 'rims', 'snTrip'], ['snRoll', 'hatStorm', 'kicks'], ['drop', 'swell']],
+};
+// The cycle: sixteen bars, then eight. The full fills sit where it turns.
+export const VERSE = 16, HOOK = 8;
+// The fill in bar n, counted from the top of the cycle, or null. The bar before a turn gets a full
+// fill, the eighth bar gets a drop-out or a swell, the fourth and twelfth get a small one. Each
+// list is walked in order from a seeded start, so neighbours are never the same. Someone who has
+// kept their own drums gets only the ones every eight bars.
+export function fillAt(n, keptDrums = false) {
+  if (n < 0 || n % 4 !== 3) return null;
+  const [small, big, air] = VOCAB[song.vibe] || VOCAB.boombap, c = n % (VERSE + HOOK), lap = Math.floor(n / (VERSE + HOOK));
+  const pick = (list, salt, k) => list[(Math.floor(hash(song.seed, salt, 7) * list.length) + k) % list.length];
+  if (n % 8 === 3) { if (keptDrums) return null; const name = pick(small, 81, (n - 3) / 8); return { size: 'small', name, hits: FILLS[name] }; }
+  if (c === VERSE - 1 || c === VERSE + HOOK - 1) { const name = pick(big, 82, lap * 2 + (c === VERSE - 1 ? 0 : 1)); return { size: 'big', name, hits: FILLS[name], turn: true }; }
+  const name = pick(air, 83, lap); return { size: 'big', name, hits: name === 'drop' ? [[15, 1, 0.5, 0]] : [], drop: name === 'drop', swell: name === 'swell' };
 }
 
 // The note a third above, in the key: two scale steps up from the nearest scale tone.
@@ -245,6 +350,32 @@ export function melody() {
   melodyCache = { sig, notes };
   return notes;
 }
+
+// ---------- the hook ----------
+// Bars counted from the top of the cycle: sixteen of verse, eight of hook. A clip is sixteen bars
+// long, so it starts halfway down a verse: the last eight bars of it, then the eight of hook.
+export const songBar = (n, clip) => (clip && n >= 0 ? n + 8 : n);
+export function sectionAt(n) {
+  if (n < 0) return { part: 'build', at: n };
+  const c = n % (VERSE + HOOK); return c < VERSE ? { part: 'verse', at: c } : { part: 'hook', at: c - VERSE };
+}
+// The hook's line comes from the same seed: for half of them a second line in another shape, for
+// the other half the verse's own line lifted a third, in the key (the engine adds the harmony).
+export const hookKind = () => (hash(song.seed, 92, 3) < 0.5 ? 'second' : 'lifted');
+let hookCache = null;
+export function hookMelody() {
+  const sig = [song.vibe, song.seed, song.key, song.vary].join('|');
+  if (hookCache && hookCache.sig === sig) return hookCache.notes;
+  const v = vibe(), sc = SCALES[v.scale], pent = PENTA[v.scale], root = v.key + song.key + 12, was = song.vary ? (song.seed >> 2) % 5 : 0;
+  const pitch = i => { const o = Math.floor(i / 5), d = pent[((i % 5) + 5) % 5]; return root + sc[d] + 12 * o; };
+  const shapes = [1, 2, 4].filter(x => x !== was);
+  const notes = hookKind() === 'lifted' && was !== 4 ? melody().map(n => ({ ...n, midi: harmonyAbove(n.midi) }))       // an arpeggio follows the chords, so it can't just be moved
+    : shapedMelody(shapes[Math.floor(hash(song.seed, 93, 3) * shapes.length)], rng(song.seed * 7919 + 104729), pitch, v, 'hook').sort((a, b) => a.s - b.s);
+  hookCache = { sig, notes }; return notes;
+}
+// What joins in for the hook: strings on top, a wide pad, or the style's own sound opening up
+const OPENS = ['trap', 'drill', 'jersey', 'soul', 'afro', 'hyphy', 'jazzrap'];
+export function hookLayer() { const l = ['strings', 'pad'].concat(OPENS.includes(song.vibe) ? ['open'] : []); return l[Math.floor(hash(song.seed, 94, 3) * l.length)]; }
 
 // ---------- dice ----------
 // Mutate toward the vibe: anchors stay, everything else gets a weighted roll.
@@ -292,7 +423,7 @@ export function newMelody(r = Math.random) { song.seed = 1 + Math.floor(r() * 46
 
 // The other melody shapes: a repeating riff, call and response, a few long notes, and a
 // rolling arpeggio through the chords. Each leaves room at the end of the bar for the rapper.
-function shapedMelody(shape, r, pitch, v) {
+function shapedMelody(shape, r, pitch, v, part) {
   const out = [];
   if (shape === 1) {                                   // riff: one short figure, repeated, changed in the last bar
     const fig = []; let idx = 2 + Math.floor(r() * 3);
@@ -308,7 +439,7 @@ function shapedMelody(shape, r, pitch, v) {
     let idx = 3; for (let s = 0; s < 64; s += 8) if (s % 16 === 0 || r() < 0.4) { idx = Math.max(0, Math.min(8, idx + [-1, 1, -2, 2, 0][Math.floor(r() * 5)])); out.push({ s, i: idx, len: 6 }); }
   } else {                                             // arpeggio: eighth notes through the bar's chord, up or down
     const up = r() < 0.5;
-    for (let b = 0; b < 4; b++) { const tones = chordFor(b).tones; for (let k = 0; k < 6; k++) { const j = up ? k : 5 - k; out.push({ s: b * 16 + k * 2, midi: fold(tones[j % 3] + 12 * Math.floor(j / 3) + 12, 60, 84), len: 2 }); } }
+    for (let b = 0; b < 4; b++) { const tones = chordFor(b, part).tones; for (let k = 0; k < 6; k++) { const j = up ? k : 5 - k; out.push({ s: b * 16 + k * 2, midi: fold(tones[j % 3] + 12 * Math.floor(j / 3) + 12, 60, 84), len: 2 }); } }
     return out;
   }
   return out.map(n => ({ s: n.s, midi: pitch(n.i), len: n.len }));
