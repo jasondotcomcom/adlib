@@ -1,6 +1,6 @@
 // engine.js — the sound. One AudioContext, a real mix bus, a sample-accurate
 // clock, and instruments that read the song in song.js.
-import { song, vibe, chordFor, melody, hash, bassStep, harmonyAbove, COMPS, chordInstrument, leadVoice, bassMove, hatRollAt, squeakAt, logAt, slapAt, RIDE, stabKind, fillAt, songBar, sectionAt, hookMelody, hookLayer, hookKind, ROWS, STEPS } from './song.js';
+import { song, vibe, chordFor, melody, hash, bassStep, harmonyAbove, COMPS, chordInstrument, leadVoice, bassMove, hatRollAt, squeakAt, logAt, slapAt, RIDE, stabKind, feel, fillAt, songBar, sectionAt, hookMelody, hookLayer, hookKind, ROWS, STEPS } from './song.js';
 
 let ctx = null;
 const N = {};            // audio nodes by name
@@ -422,8 +422,9 @@ function scheduleStep(abs, time) {
     if (r === 0) vel *= s % 8 === 0 ? 1 : 0.86;
     if (r === 1 && v.lazy) when += song.tone === 'full' && DUSTY[v.id] ? 0.013 : 0.007;   // the dusty two sit further back
     if (r === 3 && song.tone === 'full' && DUSTY[v.id] && s % 4 === 2) when += 0.007;       // and their hats limp
-    if (r === 3) { vel *= (song.tone === 'full' && v.id === 'drill' ? DRILL_ACC[s % 8] : HAT_ACC[s % 4]) * (0.9 + Math.random() * 0.2); when += (Math.random() - 0.5) * 0.006; }
-    if (r === 5) { vel *= 0.75; when += (Math.random() - 0.5) * 0.006; }
+    if (r === 3) { vel *= (song.tone === 'full' && v.id === 'drill' ? DRILL_ACC[s % 8] : HAT_ACC[s % 4]) * (full ? 1 : 0.9 + Math.random() * 0.2); if (!full) when += (Math.random() - 0.5) * 0.006; }
+    if (r === 5) { vel *= 0.75; if (!full) when += (Math.random() - 0.5) * 0.006; }
+    if (full) { const f = feel(bar, s, r); when += f.late; vel *= f.vel; }                  // seeded, so a link has the same hands on it
     drum(r, when, vel);
     // hat rolls
     if (r === 3 && v.rolls && song.pat[3][s] && !(fl && fl.hits.length && s >= 12)) {
@@ -622,8 +623,9 @@ function drum(r, t, vel) {
   if (r === 5 && vibe().cowbell) return song.tone === 'full' ? cowbellNote(chordFor(0).root + 24, t, 0.45 * vel, N.drums) : cowbell(t, vel);   // under a cowbell melody it plays the key's note, quieter
   if (kit[name]) {
     const level = [1, 0.85, 0.7, 0.34, 0.36, 0.55][r];
-    const rate = k.rate * (r === 3 ? 0.98 + Math.random() * 0.04 : 1);
-    const human = r >= 3 ? 0.9 + Math.random() * 0.14 : 1;             // hats and percussion never hit exactly the same twice
+    const tick32 = Math.round(posAt(t) * 4), chance = q => (song.tone === 'full' ? hash(tick32, song.seed, 121 + q + r * 2) : Math.random());
+    const rate = k.rate * (r === 3 ? 0.98 + chance(0) * 0.04 : 1);
+    const human = r >= 3 ? 0.9 + chance(1) * 0.14 : 1;             // hats and percussion never hit exactly the same twice
     const dest = mix.spread && (r === 3 || r === 4) ? ((hatSide = !hatSide) ? N.hatL : N.hatR) : N.drums;
     const h = sample(name, t, vel * level * human, rate, dest);
     if (mix.spread && r === 2) h.g.connect(N.clapWide);
@@ -657,9 +659,11 @@ function crash(t, vel) {
   g.gain.setValueAtTime(vel * 0.3, t); g.gain.exponentialRampToValueAtTime(0.001, t + 1.3);
   s.connect(f).connect(g).connect(N.drums); s.start(t);
 }
+const DUCK = { jersey: [0.52, 0.66], hyphy: [0.55, 0.68], jazzrap: [0.94, 0.95] };     // how far the music and the bass drop under a kick (1 is not at all)
 function sidechain(t) {
   // the music dips under each kick; gently, with a 5 ms fall so it doesn't click
-  const md = mix.duck ? 0.72 : 0.45, bd = mix.duck ? 0.78 : 0.72;
+  // How deep depends on the style: Jersey and Hyphy pump, Jazz Rap barely moves.
+  const [md, bd] = !mix.duck ? [0.45, 0.72] : (song.tone === 'full' && DUCK[song.vibe]) || [0.72, 0.78];
   for (const [g, depth, rel] of [[N.duck.gain, md, 0.22], [N.bassDuck.gain, bd, 0.12]]) {
     g.cancelScheduledValues(t); g.setValueAtTime(g.value, Math.max(ctx.currentTime, t - 0.005)); g.linearRampToValueAtTime(depth, t); g.linearRampToValueAtTime(1, t + rel);
   }

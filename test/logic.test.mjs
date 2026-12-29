@@ -338,3 +338,17 @@ console.log('ok');
   }
   assert.equal(h, -1535153442, 'fingerprint ' + h); console.log('ok same notes');
 }
+
+// feel: seeded and small, with the kick and the main snare locked
+{
+  const S = await import('../public/js/song.js'), spread = {};
+  for (const v of S.VIBES) {
+    S.pickVibe(v.id, () => 0.4); let most = 0;
+    for (let b = 0; b < 8; b++) for (let s = 0; s < 16; s++) for (let r = 0; r < 6; r++) {
+      const f = S.feel(b, s, r); assert.deepEqual(S.feel(b, s, r), f); most = Math.max(most, Math.abs(f.late)); assert.ok(f.vel > 0.75 && f.vel < 1.25);
+      if (r === 0 || r === 2 || (r === 1 && v.pat[1][s])) assert.deepEqual(f, { late: 0, vel: 1 }, 'locked');
+    }
+    spread[v.id] = most; assert.ok(most <= 0.008);
+  }
+  assert.ok(spread.trap < 0.001 && spread.drill < 0.001 && spread.lofi > 0.006 && spread.boombap > 0.005); console.log('ok feel');
+}

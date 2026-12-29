@@ -252,6 +252,16 @@ export function slapAt(bar, s, open) {
 export const RIDE = { 0: 0.8, 4: 1, 7: 0.55, 8: 0.8, 12: 1, 15: 0.55 };   // ding, ding-a, ding, ding-a: the swung 16th falls just before the beat
 export const stabKind = () => (hash(song.seed, 68, 1) < 0.5 ? 'strings' : 'horn');
 
+// ---------- feel ----------
+// How loose each style plays: the most a hat or ghost note drifts, in milliseconds either way,
+// and how much its loudness wanders. Kicks, claps and the main snare never drift.
+const FEEL = { lofi: [8, 0.2], boombap: [7, 0.18], soul: [5, 0.15], jazzrap: [5, 0.16], gfunk: [4, 0.13], afro: [3, 0.12], hyphy: [3, 0.11], phonk: [2, 0.09], jersey: [1.5, 0.08], trap: [0.8, 0.06], drill: [0.8, 0.05] };
+export function feel(bar, s, row) {
+  if (row === 0 || row === 2 || (row === 1 && vibe().pat[1][s])) return { late: 0, vel: 1 };
+  const [ms, wander] = FEEL[song.vibe] || [3, 0.1], k = loop(bar, 8) * 16 + s;
+  return { late: (hash(k, row + 101, song.seed) - 0.5) * 2 * ms / 1000, vel: 1 + (hash(k, row + 111, song.seed) - 0.5) * 2 * wander };
+}
+
 // ---------- fills ----------
 // Something small every fourth bar and something bigger every eighth, laid over the pattern and
 // never written into it. A hit is [step, row, how loud, semitones]; steps can fall in between.
